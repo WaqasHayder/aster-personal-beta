@@ -335,6 +335,17 @@ function stripMarkdownNoise(text: unknown): string {
   return redactVoiceSecrets(text.trim());
 }
 
+function extractStatusFromOutputs(outputs: unknown[]): string {
+  // Real Gradio 5 responses may place status Markdown at index 1 or 2 with nulls between
+  for (let i = outputs.length - 1; i >= 1; i -= 1) {
+    const item = outputs[i];
+    if (typeof item === "string" && item.trim()) {
+      return stripMarkdownNoise(item);
+    }
+  }
+  return "";
+}
+
 export class VoiceGradioSession {
   readonly origin: string;
   readonly sessionHash: string;
@@ -431,11 +442,20 @@ export class VoiceGradioSession {
   async callEndpoint(
     endpointName: string,
     data: unknown[],
-    options?: { timeoutMs?: number; signal?: AbortSignal }
+    options?: {
+      timeoutMs?: number;
+      signal?: AbortSignal;
+      includeSessionHash?: boolean;
+    }
   ): Promise<unknown[]> {
     const cleanName = endpointName.replace(/^\/+/, "");
     const timeoutMs = options?.timeoutMs ?? VOICE_SYNTH_TIMEOUT_MS;
+    const includeSessionHash = Boolean(options?.includeSessionHash);
     const t = createTimeoutController(timeoutMs, options?.signal);
+
+    const requestBody: Record<string, unknown> = includeSessionHash
+      ? { data, session_hash: this.sessionHash }
+      : { data };
 
     try {
       const startRes = await this.fetchImpl(
@@ -443,7 +463,7 @@ export class VoiceGradioSession {
         {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ data, session_hash: this.sessionHash }),
+          body: JSON.stringify(requestBody),
           redirect: "manual",
           signal: t.signal,
         }
@@ -649,14 +669,14 @@ export class VoiceGradioSession {
     const prepOut = await this.callEndpoint(
       VOICE_ENDPOINT_MAP.prepareReference,
       [fileRef],
-      { timeoutMs: 60_000, signal }
+      { timeoutMs: 60_000, signal, includeSessionHash: true }
     );
     const prepStatus = stripMarkdownNoise(prepOut[0]);
 
     const transOut = await this.callEndpoint(
       VOICE_ENDPOINT_MAP.transcribe,
       [],
-      { timeoutMs: 90_000, signal }
+      { timeoutMs: 90_000, signal, includeSessionHash: true }
     );
     const transcript = typeof transOut[0] === "string" ? transOut[0].trim() : "";
     return { transcript, status: prepStatus };
@@ -690,7 +710,7 @@ export class VoiceGradioSession {
     await this.callEndpoint(
       VOICE_ENDPOINT_MAP.prepareReference,
       [fileRef],
-      { timeoutMs: 60_000, signal }
+      { timeoutMs: 60_000, signal, includeSessionHash: true }
     );
 
     let refText = (params.refText || "").trim();
@@ -698,7 +718,7 @@ export class VoiceGradioSession {
       const transOut = await this.callEndpoint(
         VOICE_ENDPOINT_MAP.transcribe,
         [],
-        { timeoutMs: 90_000, signal }
+        { timeoutMs: 90_000, signal, includeSessionHash: true }
       );
       refText = typeof transOut[0] === "string" ? transOut[0].trim() : "";
     }
@@ -711,13 +731,13 @@ export class VoiceGradioSession {
         refText,
         Number.isFinite(params.seed) ? Math.trunc(params.seed!) : -1,
         Boolean(params.xvecOnly),
-        Number.isFinite(params.temperature) ? params.temperature! : 0.9,
+        Number.isFinite(params.temperature) ? Math.min(1.2, Math.max(0.1, params.temperature!)) : 0.9,
       ],
-      { timeoutMs: VOICE_SYNTH_TIMEOUT_MS, signal }
+      { timeoutMs: VOICE_SYNTH_TIMEOUT_MS, signal, includeSessionHash: true }
     );
 
     const audio = await this.downloadOutputAudio(synthOut[0], signal);
-    const status = stripMarkdownNoise(synthOut[1]);
+    const status = extractStatusFromOutputs(synthOut);
     return { audio, status, refText };
   }
 
@@ -733,19 +753,24 @@ export class VoiceGradioSession {
     audio: { buffer: Buffer; mimeType: string; fileName: string };
     status: string;
   }> {
+    const temp = Number.isFinite(params.temperature)
+      ? Math.min(1.2, Math.max(0.1, params.temperature!))
+      : 0.9;
+
+    // Gradio 5 /gradio_api/call/design_voice rejects arbitrary session_hash with HTTP 404
     const out = await this.callEndpoint(
       VOICE_ENDPOINT_MAP.designVoice,
       [
         params.description,
         params.sampleText,
         Number.isFinite(params.seed) ? Math.trunc(params.seed!) : -1,
-        Number.isFinite(params.temperature) ? params.temperature! : 0.9,
+        temp,
       ],
-      { timeoutMs: VOICE_SYNTH_TIMEOUT_MS, signal }
+      { timeoutMs: VOICE_SYNTH_TIMEOUT_MS, signal, includeSessionHash: false }
     );
 
     const audio = await this.downloadOutputAudio(out[0], signal);
-    const status = stripMarkdownNoise(out[1]);
+    const status = extractStatusFromOutputs(out);
     return { audio, status };
   }
 }

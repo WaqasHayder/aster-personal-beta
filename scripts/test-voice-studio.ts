@@ -210,18 +210,20 @@ async function main() {
     return `Sequence verified with isolated session_hash (${result.audio.buffer.length} bytes WAV)`;
   });
 
-  await test("Design flow calls /design_voice and rejects cross-origin output URLs", async () => {
+  await test("Design flow calls /design_voice without session_hash, parses 3-element Gradio 5 return, and rejects cross-origin output URLs", async () => {
     const wav = makeFakeWav();
-    const mockFetch: typeof fetch = async (input) => {
+    const mockFetch: typeof fetch = async (input, init) => {
       const url = String(input);
       if (url.endsWith("/gradio_api/call/design_voice")) {
+        const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
+        assert(!("session_hash" in body), "/design_voice must omit session_hash to avoid Gradio 5 HTTP 404");
         return new Response(JSON.stringify({ event_id: "evt-d" }), { status: 200 });
       }
       if (url.endsWith("/gradio_api/call/design_voice/evt-d")) {
-        return sseComplete([{ path: "/tmp/gradio/out/design.wav", orig_name: "design.wav" }, "Designed OK"]);
+        return sseComplete([{ path: "/tmp/gradio/out/design.wav", orig_name: "design.wav" }, null, "Seed **42** · 2.6 s in 6.4 s."]);
       }
       if (url.includes("/gradio_api/file=/tmp/gradio/out/design.wav")) {
-        return new Response(new Uint8Array(wav), { status: 200, headers: { "Content-Type": "audio/wav" } });
+        return new Response(new Uint8Array(wav), { status: 200, headers: { "Content-Type": "application/octet-stream" } });
       }
       throw new Error(`Unexpected URL: ${url}`);
     };
@@ -232,6 +234,8 @@ async function main() {
       sampleText: "Welcome to Aster.",
     });
     assert(res.audio.buffer.length === wav.length, "Expected WAV output");
+    assert(res.audio.mimeType === "audio/wav", `Expected audio/wav fallback for octet-stream, got ${res.audio.mimeType}`);
+    assert(res.status.includes("Seed **42**"), `Expected status from 3rd element, got: ${res.status}`);
 
     let crossOriginBlocked = false;
     try {
@@ -240,7 +244,7 @@ async function main() {
       crossOriginBlocked = err instanceof VoiceEngineError && err.code === "REDIRECT_BLOCKED";
     }
     assert(crossOriginBlocked, "Cross-origin output audio URL must be blocked");
-    return "Design WAV synthesis & cross-origin file guard verified";
+    return "Design WAV synthesis, omitted session_hash, 3-element status, & cross-origin guard verified";
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed out of ${passed + failed} tests.\n`);

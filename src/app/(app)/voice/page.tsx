@@ -94,6 +94,8 @@ export default function VoiceStudioPage() {
   const [cloneProgress, setCloneProgress] = useState("");
   const [cloneOutputUrl, setCloneOutputUrl] = useState<string | null>(null);
   const [cloneOutputSaved, setCloneOutputSaved] = useState(false);
+  const [cloneError, setCloneError] = useState<string | null>(null);
+  const [cloneResultStatus, setCloneResultStatus] = useState<string | null>(null);
 
   // Design state
   const [description, setDescription] = useState("");
@@ -103,8 +105,11 @@ export default function VoiceStudioPage() {
   const [designConsent, setDesignConsent] = useState(false);
   const [designSave, setDesignSave] = useState(false);
   const [designing, setDesigning] = useState(false);
+  const [designElapsed, setDesignElapsed] = useState(0);
   const [designOutputUrl, setDesignOutputUrl] = useState<string | null>(null);
   const [designOutputSaved, setDesignOutputSaved] = useState(false);
+  const [designError, setDesignError] = useState<string | null>(null);
+  const [designResultStatus, setDesignResultStatus] = useState<string | null>(null);
 
   // Private Library state
   const [libraryLoading, setLibraryLoading] = useState(false);
@@ -257,6 +262,8 @@ export default function VoiceStudioPage() {
     }
 
     setCloning(true);
+    setCloneError(null);
+    setCloneResultStatus(null);
     setCloneProgress("Uploading reference audio and preparing session...");
     if (cloneOutputUrl && cloneOutputUrl.startsWith("blob:")) {
       URL.revokeObjectURL(cloneOutputUrl);
@@ -285,23 +292,35 @@ export default function VoiceStudioPage() {
 
       if (cloneSave) {
         const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || "Voice cloning failed.");
+        if (!res.ok) throw new Error(data.error || `Voice cloning failed (HTTP ${res.status}).`);
         if (data.refText && !refText) setRefText(data.refText);
         setCloneOutputUrl(data.file?.url || null);
         setCloneOutputSaved(true);
+        setCloneResultStatus(data.status || null);
         toast("AI voice saved privately to your Library.", "success");
       } else {
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
-          throw new Error(data.error || "Voice cloning failed.");
+          throw new Error(data.error || `Voice cloning failed (HTTP ${res.status}).`);
+        }
+        const statusHdr = res.headers.get("X-Aster-Voice-Status");
+        if (statusHdr) {
+          try {
+            setCloneResultStatus(decodeURIComponent(statusHdr));
+          } catch {
+            setCloneResultStatus(statusHdr);
+          }
         }
         const blob = await res.blob();
+        if (blob.size === 0) throw new Error("Voice Engine returned an empty audio file.");
         setCloneOutputUrl(URL.createObjectURL(blob));
         setCloneOutputSaved(false);
         toast("AI voice generated (temporary, not stored on server).", "success");
       }
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Voice cloning failed", "error");
+      const msg = err instanceof Error ? err.message : "Voice cloning failed";
+      setCloneError(msg);
+      toast(msg, "error");
     } finally {
       setCloning(false);
       setCloneProgress("");
@@ -310,21 +329,41 @@ export default function VoiceStudioPage() {
 
   const handleDesign = async (e: React.FormEvent) => {
     e.preventDefault();
+    setDesignError(null);
+    setDesignResultStatus(null);
+
+    if (!canGenerate) {
+      const msg = voiceStatus?.adminOnly && !isAdmin
+        ? "Voice generation is currently restricted to Administrator accounts."
+        : "Voice Engine is not ready. Check engine status above.";
+      setDesignError(msg);
+      toast(msg, "error");
+      return;
+    }
     if (!designConsent) {
-      toast("Please confirm AI-generated labeling & responsible use.", "error");
+      const msg = "Please confirm AI-generated labeling & responsible use.";
+      setDesignError(msg);
+      toast(msg, "error");
       return;
     }
     if (description.trim().length < 5) {
-      toast("Describe the synthetic voice you want to create.", "error");
+      const msg = "Describe the synthetic voice you want to create (at least 5 characters).";
+      setDesignError(msg);
+      toast(msg, "error");
       return;
     }
 
     setDesigning(true);
+    setDesignElapsed(0);
     if (designOutputUrl && designOutputUrl.startsWith("blob:")) {
       URL.revokeObjectURL(designOutputUrl);
     }
     setDesignOutputUrl(null);
     setDesignOutputSaved(false);
+
+    const elapsedTimer = setInterval(() => {
+      setDesignElapsed((s) => s + 1);
+    }, 1000);
 
     try {
       const res = await fetch("/api/voice/design", {
@@ -342,24 +381,38 @@ export default function VoiceStudioPage() {
 
       if (designSave) {
         const data = await res.json().catch(() => ({}));
-        if (!res.ok) throw new Error(data.error || "Voice design failed.");
+        if (!res.ok) throw new Error(data.error || `Voice design failed (HTTP ${res.status}).`);
         setDesignOutputUrl(data.file?.url || null);
         setDesignOutputSaved(true);
+        setDesignResultStatus(data.status || null);
         toast("Designed voice saved privately to your Library.", "success");
       } else {
         if (!res.ok) {
           const data = await res.json().catch(() => ({}));
-          throw new Error(data.error || "Voice design failed.");
+          throw new Error(data.error || `Voice design failed (HTTP ${res.status}).`);
+        }
+        const statusHdr = res.headers.get("X-Aster-Voice-Status");
+        if (statusHdr) {
+          try {
+            setDesignResultStatus(decodeURIComponent(statusHdr));
+          } catch {
+            setDesignResultStatus(statusHdr);
+          }
         }
         const blob = await res.blob();
+        if (blob.size === 0) throw new Error("Voice Engine returned an empty audio file.");
         setDesignOutputUrl(URL.createObjectURL(blob));
         setDesignOutputSaved(false);
         toast("Synthetic voice generated (temporary, not stored).", "success");
       }
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Voice design failed", "error");
+      const msg = err instanceof Error ? err.message : "Voice design failed";
+      setDesignError(msg);
+      toast(msg, "error");
     } finally {
+      clearInterval(elapsedTimer);
       setDesigning(false);
+      setDesignElapsed(0);
     }
   };
 
@@ -656,7 +709,7 @@ export default function VoiceStudioPage() {
                     <input
                       type="range"
                       min={0.1}
-                      max={1.5}
+                      max={1.2}
                       step={0.05}
                       value={temperature}
                       onChange={(e) => setTemperature(Number(e.target.value))}
@@ -712,6 +765,13 @@ export default function VoiceStudioPage() {
                   </label>
                 </div>
 
+                {cloneError && (
+                  <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-[var(--status-error)] flex items-start gap-2">
+                    <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                    <span>{cloneError}</span>
+                  </div>
+                )}
+
                 <button
                   type="submit"
                   disabled={cloning || !canGenerate || !refFile || !cloneConsent}
@@ -729,6 +789,11 @@ export default function VoiceStudioPage() {
                     </>
                   )}
                 </button>
+                {!canGenerate && voiceStatus?.adminOnly && !isAdmin && (
+                  <p className="text-[11px] text-[var(--text-muted)] text-center">
+                    Generation is disabled for non-admin accounts while running on an unauthenticated Colab tunnel.
+                  </p>
+                )}
               </div>
             </form>
 
@@ -756,6 +821,9 @@ export default function VoiceStudioPage() {
                         )}
                       </div>
                       <audio controls src={cloneOutputUrl} className="w-full h-10" />
+                      {cloneResultStatus && (
+                        <p className="text-[11px] text-[var(--text-muted)]">{cloneResultStatus}</p>
+                      )}
                     </div>
                     <a
                       href={cloneOutputUrl}
@@ -827,7 +895,7 @@ export default function VoiceStudioPage() {
                   <input
                     type="range"
                     min={0.1}
-                    max={1.5}
+                    max={1.2}
                     step={0.05}
                     value={designTemp}
                     onChange={(e) => setDesignTemp(Number(e.target.value))}
@@ -871,6 +939,13 @@ export default function VoiceStudioPage() {
                 </label>
               </div>
 
+              {designError && (
+                <div className="rounded-xl bg-red-500/10 border border-red-500/30 px-3.5 py-2.5 text-xs text-[var(--status-error)] flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" />
+                  <span>{designError}</span>
+                </div>
+              )}
+
               <button
                 type="submit"
                 disabled={designing || !canGenerate || !designConsent}
@@ -879,7 +954,7 @@ export default function VoiceStudioPage() {
                 {designing ? (
                   <>
                     <Loader2 className="w-4 h-4 animate-spin" />
-                    Designing voice...
+                    Designing voice... ({designElapsed}s)
                   </>
                 ) : (
                   <>
@@ -888,6 +963,11 @@ export default function VoiceStudioPage() {
                   </>
                 )}
               </button>
+              {!canGenerate && voiceStatus?.adminOnly && !isAdmin && (
+                <p className="text-[11px] text-[var(--text-muted)] text-center">
+                  Generation is disabled for non-admin accounts while running on an unauthenticated Colab tunnel.
+                </p>
+              )}
             </form>
 
             <div className="lg:col-span-5">
@@ -906,6 +986,9 @@ export default function VoiceStudioPage() {
                         )}
                       </div>
                       <audio controls src={designOutputUrl} className="w-full h-10" />
+                      {designResultStatus && (
+                        <p className="text-[11px] text-[var(--text-muted)]">{designResultStatus}</p>
+                      )}
                     </div>
                     <a
                       href={designOutputUrl}
