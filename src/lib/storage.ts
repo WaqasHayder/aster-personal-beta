@@ -65,6 +65,13 @@ const ALLOWED_EXTENSIONS = new Set([
   ".webp",
   ".gif",
   ".svg",
+  // Audio (Voice Studio private storage)
+  ".wav",
+  ".mp3",
+  ".m4a",
+  ".ogg",
+  ".webm",
+  ".flac",
   // Documents & data
   ".pdf",
   ".txt",
@@ -122,6 +129,7 @@ const ALLOWED_EXTENSIONS = new Set([
 const ALLOWED_MIME_PREFIXES = [
   "image/",
   "text/",
+  "audio/",
 ];
 
 const ALLOWED_EXACT_MIMES = new Set([

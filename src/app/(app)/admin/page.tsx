@@ -13,13 +13,15 @@ import { ModelsTab } from "@/components/admin/ModelsTab";
 import { ProvidersTab } from "@/components/admin/ProvidersTab";
 import { UsersTab } from "@/components/admin/UsersTab";
 import { SystemTab } from "@/components/admin/SystemTab";
+import { VoiceEngineTab } from "@/components/admin/VoiceEngineTab";
 
-type AdminTabId = "overview" | "models" | "providers" | "users" | "system";
+type AdminTabId = "overview" | "models" | "providers" | "voice" | "users" | "system";
 
 const TABS: Array<{ id: AdminTabId; label: string }> = [
   { id: "overview", label: "Overview" },
   { id: "models", label: "Models" },
   { id: "providers", label: "Providers" },
+  { id: "voice", label: "Voice Engine" },
   { id: "users", label: "Users" },
   { id: "system", label: "System" },
 ];
@@ -156,6 +158,7 @@ export default function AdminPage() {
         {activeTab === "overview" && <OverviewTab data={overview} />}
         {activeTab === "models" && <ModelsTab onChanged={loadOverview} />}
         {activeTab === "providers" && <ProvidersTab onChanged={loadOverview} />}
+        {activeTab === "voice" && <VoiceEngineTab />}
         {activeTab === "users" && <UsersTab />}
         {activeTab === "system" && <SystemTab />}
       </div>

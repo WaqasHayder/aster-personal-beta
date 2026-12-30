@@ -11,6 +11,7 @@ import {
   FolderKanban,
   Library,
   Image as ImageIcon,
+  Mic,
   Shield,
   Settings,
   LogOut,
@@ -237,6 +238,12 @@ export function Sidebar() {
       href: "/images",
       icon: ImageIcon,
       active: pathname.startsWith("/images"),
+    },
+    {
+      label: "Voice Studio",
+      href: "/voice",
+      icon: Mic,
+      active: pathname.startsWith("/voice"),
     },
     ...(user?.role === "ADMIN"
       ? [
