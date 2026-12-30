@@ -350,7 +350,7 @@ async function run() {
       if (!configuredModel) {
         const response = await requestImage();
         assert(response.status === 400, "Expected HTTP 400 without a verified image model");
-        assert((await response.json()).code === "IMAGE_MODEL_NOT_CONFIGURED", "Unexpected image configuration error");
+        assert((response.body as { code?: string } | null)?.code === "IMAGE_MODEL_NOT_CONFIGURED", "Unexpected image configuration error");
       }
 
       const slug = "image-test-" + randomUUID();
@@ -388,7 +388,7 @@ async function run() {
         });
         const response = await requestImage(provider.models[0].id);
         assert(response.status === 201, "Expected HTTP 201 from the mock image provider");
-        const data = await response.json();
+        const data = (response.body as { images?: unknown[]; file?: { id: string } } | null) || {};
         try {
           assert(requests === 1 && data.images?.length === 1, "Expected one mocked image");
         } finally {
