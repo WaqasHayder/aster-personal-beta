@@ -450,6 +450,7 @@ export function Sidebar() {
                           >
                             <Link
                               href={`/chat/${conv.id}`}
+                              prefetch={false}
                               onClick={() => setMobileMenuOpen(false)}
                               className="flex-1 min-w-0 flex items-center gap-2 px-2.5 py-2 text-[13.5px] leading-snug"
                             >
