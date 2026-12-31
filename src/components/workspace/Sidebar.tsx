@@ -84,6 +84,8 @@ export function Sidebar() {
     mobileMenuOpen,
     setMobileMenuOpen,
     setSearchOpen,
+    setActiveConversationId,
+    setActiveProjectId,
     setIsTemporaryChat,
     setCanvasOpen,
     setActiveArtifacts,
@@ -121,11 +123,21 @@ export function Sidebar() {
   const grouped = useMemo(() => groupConversations(conversations), [conversations]);
 
   const handleNewChat = () => {
+    setActiveConversationId(null);
+    setActiveProjectId(null);
     setIsTemporaryChat(false);
     setCanvasOpen(false);
     setActiveArtifacts([]);
     setMobileMenuOpen(false);
-    router.push("/chat");
+    if (typeof window !== "undefined") {
+      window.dispatchEvent(new CustomEvent("aster:new-chat"));
+      if (window.location.pathname.startsWith("/chat/")) {
+        window.history.pushState(null, "", "/chat");
+      }
+    }
+    if (pathname !== "/chat") {
+      router.push("/chat");
+    }
   };
 
   const handleRenameSubmit = async (conv: ConversationDTO) => {

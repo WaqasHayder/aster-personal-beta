@@ -119,6 +119,30 @@ export function ChatView({ conversationId: initialConvId }: ChatViewProps) {
     }
   }, [initialConvId, setActiveArtifacts, setActiveConversationId, setActiveProjectId, setCanvasOpen]);
 
+  // Handle explicit "New chat" click immediately — even when the current chat was
+  // created via history.replaceState (where Next.js router already thinks pathname is /chat).
+  useEffect(() => {
+    const onNewChat = () => {
+      abortControllerRef.current?.abort();
+      abortControllerRef.current = null;
+      justCreatedIdRef.current = null;
+      setIsStreaming(false);
+      setConversationId(null);
+      setActiveConversationId(null);
+      setActiveProjectId(null);
+      setMessages([]);
+      setActiveArtifacts([]);
+      setSelectedArtifactId(null);
+      setCanvasOpen(false);
+      setLoadError(null);
+      setStreamError(null);
+      setLastPayload(null);
+      setLoadingConversation(false);
+    };
+    window.addEventListener("aster:new-chat", onNewChat);
+    return () => window.removeEventListener("aster:new-chat", onNewChat);
+  }, [setActiveArtifacts, setActiveConversationId, setActiveProjectId, setCanvasOpen, setSelectedArtifactId]);
+
   // Fetch conversation history when navigating to /chat/[id]
   useEffect(() => {
     if (!initialConvId) return;
