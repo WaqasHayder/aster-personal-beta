@@ -25,6 +25,7 @@ import {
 import { useWorkspace } from "@/components/workspace/WorkspaceProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { AsterLoadingSpinner } from "@/components/brand/AsterLogo";
+import { VoiceMixTab, VoiceDialogueTab, VoiceNarrateTab } from "@/components/voice/VoiceExtraTabs";
 import type { StoredFileDTO } from "@/types/aster";
 import { cn, formatRelativeDate } from "@/lib/utils";
 
@@ -59,9 +60,9 @@ const TABS: Array<{
 }> = [
   { id: "clone", label: "Clone", icon: Mic },
   { id: "design", label: "Design", icon: Wand2 },
-  { id: "mix", label: "Mix", icon: Sliders, badge: "Soon" },
-  { id: "dialogue", label: "Dialogue", icon: Users, badge: "Soon" },
-  { id: "narrate", label: "Narrate", icon: BookOpen, badge: "Soon" },
+  { id: "mix", label: "Mix", icon: Sliders },
+  { id: "dialogue", label: "Dialogue", icon: Users },
+  { id: "narrate", label: "Narrate", icon: BookOpen },
   { id: "library", label: "Library", icon: LibraryIcon },
 ];
 
@@ -116,6 +117,7 @@ export default function VoiceStudioPage() {
   const [libraryItems, setLibraryItems] = useState<StoredFileDTO[]>([]);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const lastAutoTranscribedRef = useRef<File | null>(null);
   const mediaRecorderRef = useRef<MediaRecorder | null>(null);
   const chunksRef = useRef<Blob[]>([]);
   const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
@@ -220,8 +222,9 @@ export default function VoiceStudioPage() {
     }
   };
 
-  const handleTranscribe = async () => {
-    if (!refFile) {
+  const handleTranscribe = useCallback(async (fileOverride?: File) => {
+    const targetFile = fileOverride || refFile;
+    if (!targetFile) {
       toast("Upload or record a reference clip first.", "error");
       return;
     }
@@ -230,9 +233,10 @@ export default function VoiceStudioPage() {
       return;
     }
     setTranscribing(true);
+    setCloneError(null);
     try {
       const fd = new FormData();
-      fd.append("audio", refFile);
+      fd.append("audio", targetFile);
       fd.append("consentConfirmed", "true");
       const res = await fetch("/api/voice/transcribe", { method: "POST", body: fd });
       const data = await res.json().catch(() => ({}));
@@ -240,11 +244,27 @@ export default function VoiceStudioPage() {
       setRefText(data.transcript || "");
       toast(data.transcript ? "Whisper transcript ready." : "No speech detected in clip.", "success");
     } catch (err) {
-      toast(err instanceof Error ? err.message : "Transcription failed", "error");
+      const msg = err instanceof Error ? err.message : "Transcription failed";
+      setCloneError(msg);
+      toast(msg, "error");
     } finally {
       setTranscribing(false);
     }
-  };
+  }, [refFile, cloneConsent, toast]);
+
+  // Auto-transcribe immediately when a voice clip is uploaded/recorded and consent is checked
+  useEffect(() => {
+    if (
+      refFile &&
+      cloneConsent &&
+      voiceStatus?.canGenerate &&
+      !transcribing &&
+      lastAutoTranscribedRef.current !== refFile
+    ) {
+      lastAutoTranscribedRef.current = refFile;
+      void handleTranscribe(refFile);
+    }
+  }, [refFile, cloneConsent, voiceStatus?.canGenerate, transcribing, handleTranscribe]);
 
   const handleClone = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -644,14 +664,19 @@ export default function VoiceStudioPage() {
                       </label>
                       <button
                         type="button"
-                        onClick={handleTranscribe}
+                        onClick={() => handleTranscribe()}
                         disabled={transcribing || !canGenerate || !cloneConsent}
                         className="text-xs font-medium text-[var(--accent)] hover:underline inline-flex items-center gap-1.5 disabled:opacity-50"
                       >
                         {transcribing && <Loader2 className="w-3 h-3 animate-spin" />}
-                        Auto-transcribe (Whisper)
+                        {transcribing ? "Auto-transcribing..." : "Re-transcribe (Whisper)"}
                       </button>
                     </div>
+                    {!cloneConsent && canGenerate && (
+                      <p className="text-[11px] text-amber-400">
+                        Check the consent box below to auto-transcribe this clip with Whisper.
+                      </p>
+                    )}
                     <textarea
                       value={refText}
                       onChange={(e) => setRefText(e.target.value)}
@@ -1015,37 +1040,27 @@ export default function VoiceStudioPage() {
           </div>
         )}
 
-        {/* HONEST PENDING SECTIONS: MIX / DIALOGUE / NARRATE */}
-        {(activeTab === "mix" || activeTab === "dialogue" || activeTab === "narrate") && (
-          <div className="pb-10">
-            <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-8 sm:p-10 max-w-2xl space-y-4">
-              <div className="w-11 h-11 rounded-2xl bg-[var(--bg-elevated)] border border-[var(--border-default)] text-[var(--accent)] flex items-center justify-center">
-                {activeTab === "mix" && <Sliders className="w-5 h-5" />}
-                {activeTab === "dialogue" && <Users className="w-5 h-5" />}
-                {activeTab === "narrate" && <BookOpen className="w-5 h-5" />}
-              </div>
-              <div className="space-y-1.5">
-                <h2 className="text-base font-medium text-[var(--text-primary)] capitalize">
-                  {activeTab} — Pending isolated gateway support
-                </h2>
-                <p className="text-xs text-[var(--text-secondary)] leading-relaxed">
-                  {activeTab === "mix" &&
-                    "Blending two voices requires multi-slot stateful Gradio references (/mix_voice). This section stays disabled until backed by an authenticated, per-user isolated gateway so voice slots can never mix across users."}
-                  {activeTab === "dialogue" &&
-                    "Multi-speaker scene generation (/make_scene) relies on up to four stateful voice slots and shared temporary files on the Colab backend. It will be enabled once per-user isolation is enforced server-side."}
-                  {activeTab === "narrate" &&
-                    "Chapter narration (/narr_step) uses shared book storage inside the Gradio server. To protect user privacy, it stays disabled until migrated to Aster's per-user private storage."}
-                </p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setActiveTab("clone")}
-                className="inline-flex items-center gap-2 px-4 py-2 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-medium text-[var(--text-primary)] transition-colors"
-              >
-                Use Clone or Design now
-              </button>
-            </div>
-          </div>
+        {/* MIX / DIALOGUE / NARRATE TABS */}
+        {activeTab === "mix" && (
+          <VoiceMixTab
+            canGenerate={canGenerate}
+            isAdmin={isAdmin}
+            adminOnly={Boolean(voiceStatus?.adminOnly)}
+          />
+        )}
+        {activeTab === "dialogue" && (
+          <VoiceDialogueTab
+            canGenerate={canGenerate}
+            isAdmin={isAdmin}
+            adminOnly={Boolean(voiceStatus?.adminOnly)}
+          />
+        )}
+        {activeTab === "narrate" && (
+          <VoiceNarrateTab
+            canGenerate={canGenerate}
+            isAdmin={isAdmin}
+            adminOnly={Boolean(voiceStatus?.adminOnly)}
+          />
         )}
 
         {/* PRIVATE LIBRARY TAB */}

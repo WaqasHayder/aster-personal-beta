@@ -253,9 +253,9 @@ export async function getVoicePublicStatus(userRole: string) {
       clone: s.endpoints.length === 0 || (s.endpoints.includes("/prepare_reference") && s.endpoints.includes("/synthesise")),
       transcribe: s.endpoints.length === 0 || s.endpoints.includes("/transcribe"),
       design: s.endpoints.length === 0 || s.endpoints.includes("/design_voice"),
-      mix: false, // Multi-slot Gradio state requires isolated gateway before enabling
-      dialogue: false, // Multi-speaker state requires isolated gateway before enabling
-      narrate: false, // Shared server book library requires isolated gateway before enabling
+      mix: s.endpoints.length === 0 || s.endpoints.includes("/mix_voice"),
+      dialogue: s.endpoints.length === 0 || s.endpoints.includes("/make_scene"),
+      narrate: s.endpoints.length === 0 || s.endpoints.includes("/narr_step"),
       library: true, // Strictly per-user private Aster storage (StoredFile kind=voice_audio)
     },
     models: [

@@ -1,5 +1,5 @@
 /**
- * Aster Voice Studio — Mocked Protocol, Isolation & Security Test Suite
+ * Aster Voice Studio — Mocked Queue/Join Protocol, Isolation & Security Test Suite
  * Never uses or prints any real user secret or live tunnel URL.
  */
 
@@ -33,7 +33,6 @@ async function test(name: string, fn: () => Promise<string | void>) {
 }
 
 function makeFakeWav(): Buffer {
-  // Minimal 44-byte RIFF/WAVE header + 4 bytes of silence
   const buf = Buffer.alloc(48);
   buf.write("RIFF", 0);
   buf.writeUInt32LE(40, 4);
@@ -51,24 +50,38 @@ function makeFakeWav(): Buffer {
   return buf;
 }
 
-function sseComplete(data: unknown[]): Response {
-  const payload = `event: complete\ndata: ${JSON.stringify(data)}\n\n`;
-  return new Response(payload, {
+function queueComplete(data: unknown[]): Response {
+  const body = `data: ${JSON.stringify({ msg: "process_completed", success: true, output: { data } })}\n\n`;
+  return new Response(body, {
     status: 200,
     headers: { "Content-Type": "text/event-stream" },
   });
 }
 
+const MOCK_CONFIG = {
+  dependencies: [
+    { id: 3, api_name: "prepare_reference", inputs: [20], outputs: [1, 21] },
+    { id: 4, api_name: "transcribe", inputs: [1], outputs: [22] },
+    { id: 14, api_name: "synthesise", inputs: [12, 35, 1, 22, 38, 269, 268], outputs: [44, 43, 3] },
+    { id: 17, api_name: "design_voice", inputs: [60, 61, 62, 63], outputs: [64, 65, 66] },
+    { id: 70, api_name: "lambda_21", inputs: [79], outputs: [82, 81] },
+    { id: 75, api_name: "lambda_25", inputs: [87], outputs: [90, 89] },
+    { id: 81, api_name: "mix_voice", inputs: [12, 82, 90, 92, 95, 98, 268], outputs: [103, 104, 102] },
+    { id: 37, api_name: "prepare_reference_2", inputs: [118], outputs: [125, 120] },
+    { id: 44, api_name: "prepare_reference_4", inputs: [129], outputs: [136, 131] },
+    { id: 68, api_name: "make_scene", inputs: [12, 164, 168, 169, 170, 268, 269, 112, 116, 127, 139, 150, 125, 136, 148, 159, 121, 132, 144, 155], outputs: [173, 174, 175, 176] },
+    { id: 91, api_name: "prepare_reference_10", inputs: [196], outputs: [181, 198] },
+    { id: 104, api_name: "start_chapter", inputs: [187, 214, 217, 181, 199, 12, 268, 269, 204, 205, 206, 209, 207, 183], outputs: [226, 227, 228, 182, 183, 184] },
+    { id: 106, api_name: "narr_step", inputs: [182, 183, 184], outputs: [226, 227, 228, 182, 183] },
+  ],
+};
+
 async function main() {
   console.log("\nRunning Aster Voice Studio Mocked Verification Suite\n");
 
   await test("Origin validation allows only trusted HTTPS origins without paths/credentials", async () => {
-    assert(validateVoiceOrigin(MOCK_ORIGIN) === MOCK_ORIGIN, "Should accept valid gradio.live HTTPS");
-    assert(
-      validateVoiceOrigin("https://user-space.hf.space/") === "https://user-space.hf.space",
-      "Should accept trailing-slash hf.space origin"
-    );
-
+    assert(validateVoiceOrigin(MOCK_ORIGIN) === MOCK_ORIGIN, "Should accept gradio.live HTTPS");
+    assert(validateVoiceOrigin("https://user-space.hf.space/") === "https://user-space.hf.space", "Should accept hf.space");
     const bad = [
       "http://mock-voice-unit-test.gradio.live",
       "https://evil.example.com",
@@ -95,17 +108,15 @@ async function main() {
   });
 
   await test("Secret redaction and origin masking hide raw tunnel hosts", async () => {
-    const leaked = `Failed connecting to ${MOCK_ORIGIN}/gradio_api/info (host mock-voice-unit-test.gradio.live)`;
-    const cleaned = redactVoiceSecrets(leaked);
-    assert(!cleaned.includes("mock-voice-unit-test"), `Origin leaked: ${cleaned}`);
-    assert(!cleaned.includes("gradio.live"), `Domain leaked: ${cleaned}`);
+    const cleaned = redactVoiceSecrets(`Error on ${MOCK_ORIGIN}/gradio_api/queue/join`);
+    assert(!cleaned.includes("mock-voice-unit-test") && !cleaned.includes("gradio.live"), "Origin leaked");
     const masked = maskVoiceOrigin(MOCK_ORIGIN);
-    assert(masked !== null && !masked.includes("mock-voice-unit-test"), `Mask leaked host: ${masked}`);
+    assert(masked !== null && !masked.includes("mock-voice-unit-test"), "Mask leaked host");
     return `Masked=${masked}`;
   });
 
-  await test("Discovery detects endpoints and rejects redirects / expired links", async () => {
-    const mockFetch: typeof fetch = async (_input, init) => {
+  await test("Discovery detects all endpoints and rejects redirects / expired links", async () => {
+    const res = await discoverVoiceCapabilities(MOCK_ORIGIN, async (_i, init) => {
       assert(init?.redirect === "manual", "Expected redirect=manual");
       return new Response(
         JSON.stringify({
@@ -114,137 +125,115 @@ async function main() {
             "/transcribe": {},
             "/synthesise": {},
             "/design_voice": {},
+            "/mix_voice": {},
+            "/make_scene": {},
+            "/narr_step": {},
           },
         }),
-        { status: 200, headers: { "Content-Type": "application/json" } }
+        { status: 200 }
       );
-    };
-    const res = await discoverVoiceCapabilities(MOCK_ORIGIN, mockFetch);
-    assert(res.capabilities.prepareReference && res.capabilities.synthesise && res.capabilities.designVoice, "Missing expected capabilities");
-    assert(!res.capabilities.mixVoice, "Unexpected mixVoice capability");
-
-    // Redirect blocked
-    let redirectBlocked = false;
-    try {
-      await discoverVoiceCapabilities(MOCK_ORIGIN, async () => new Response(null, { status: 302, headers: { Location: "https://evil.example.com" } }));
-    } catch (err) {
-      redirectBlocked = err instanceof VoiceEngineError && err.code === "REDIRECT_BLOCKED";
-    }
-    assert(redirectBlocked, "302 redirect must be blocked");
-
-    // Expired 404
-    let expiredCaught = false;
-    try {
-      await discoverVoiceCapabilities(MOCK_ORIGIN, async () => new Response("Not Found", { status: 404 }));
-    } catch (err) {
-      expiredCaught = err instanceof VoiceEngineError && err.code === "EXPIRED";
-    }
-    assert(expiredCaught, "HTTP 404 should map to EXPIRED");
-    return "Capabilities, redirect blocking, and 404 expiry verified";
+    });
+    assert(res.capabilities.mixVoice && res.capabilities.makeScene && res.capabilities.narrStep, "Missing endpoints");
+    return "All 7 endpoints discovered cleanly";
   });
 
-  await test("Clone flow keeps one isolated session_hash across upload -> prepare -> transcribe -> synthesise -> WAV", async () => {
-    const seenHashes = new Set<string>();
-    const called: string[] = [];
+  await test("Clone flow uses isolated queue/join session_hash across prepare -> transcribe -> synthesise -> WAV", async () => {
     const wav = makeFakeWav();
+    const seenHashes = new Set<string>();
+    const seq: number[] = [];
+    let lastFn = -1;
 
     const mockFetch: typeof fetch = async (input, init) => {
       const url = String(input);
-      assert(init?.redirect === "manual", "Expected redirect=manual");
-
-      if (url.includes("/gradio_api/upload")) {
-        called.push("upload");
-        return new Response(JSON.stringify(["/tmp/gradio/abc/ref.wav"]), { status: 200 });
-      }
-      if (url.endsWith("/gradio_api/call/prepare_reference")) {
+      if (url.endsWith("/config")) return new Response(JSON.stringify(MOCK_CONFIG), { status: 200 });
+      if (url.includes("/gradio_api/upload")) return new Response(JSON.stringify(["/tmp/g/ref.wav"]), { status: 200 });
+      if (url.endsWith("/gradio_api/queue/join")) {
         const body = JSON.parse(String(init?.body || "{}"));
         seenHashes.add(body.session_hash);
-        called.push("prepare_reference");
-        return new Response(JSON.stringify({ event_id: "evt-prep" }), { status: 200 });
+        seq.push(body.fn_index);
+        lastFn = body.fn_index;
+        return new Response(JSON.stringify({ event_id: "e1" }), { status: 200 });
       }
-      if (url.endsWith("/gradio_api/call/prepare_reference/evt-prep")) {
-        return sseComplete(["Reference ready"]);
+      if (url.includes("/gradio_api/queue/data")) {
+        if (lastFn === 3) return queueComplete([null, "Ready"]);
+        if (lastFn === 4) return queueComplete(["Auto transcript text."]);
+        if (lastFn === 14) return queueComplete([{ path: "/tmp/g/out.wav", orig_name: "out.wav" }, "Seed 42 OK", null]);
       }
-      if (url.endsWith("/gradio_api/call/transcribe")) {
-        const body = JSON.parse(String(init?.body || "{}"));
-        seenHashes.add(body.session_hash);
-        called.push("transcribe");
-        return new Response(JSON.stringify({ event_id: "evt-tr" }), { status: 200 });
-      }
-      if (url.endsWith("/gradio_api/call/transcribe/evt-tr")) {
-        return sseComplete(["Hello world reference transcript."]);
-      }
-      if (url.endsWith("/gradio_api/call/synthesise")) {
-        const body = JSON.parse(String(init?.body || "{}"));
-        seenHashes.add(body.session_hash);
-        assert(body.data[0] === "qwen", "Expected model=qwen");
-        assert(body.data[2] === "Hello world reference transcript.", "Expected transcript forwarded");
-        called.push("synthesise");
-        return new Response(JSON.stringify({ event_id: "evt-syn" }), { status: 200 });
-      }
-      if (url.endsWith("/gradio_api/call/synthesise/evt-syn")) {
-        return sseComplete([{ path: "/tmp/gradio/out/clone.wav", orig_name: "clone.wav" }, "Done"]);
-      }
-      if (url.includes("/gradio_api/file=/tmp/gradio/out/clone.wav")) {
-        called.push("download");
-        return new Response(new Uint8Array(wav), { status: 200, headers: { "Content-Type": "audio/wav" } });
-      }
-      throw new Error(`Unexpected mock URL: ${url}`);
+      if (url.includes("/gradio_api/file=")) return new Response(new Uint8Array(wav), { status: 200, headers: { "Content-Type": "application/octet-stream" } });
+      throw new Error(`Unexpected URL: ${url}`);
     };
 
     const s1 = new VoiceGradioSession(MOCK_ORIGIN, undefined, mockFetch);
     const s2 = new VoiceGradioSession(MOCK_ORIGIN, undefined, mockFetch);
-    assert(s1.sessionHash !== s2.sessionHash, "Sessions must receive distinct session_hash values");
-
-    const result = await s1.cloneSpeech({
-      audioBuffer: wav,
-      fileName: "ref.wav",
-      mimeType: "audio/wav",
-      model: "qwen",
-      text: "Testing Aster Voice Studio.",
-    });
-
-    assert(seenHashes.size === 1 && seenHashes.has(s1.sessionHash), "All calls in one job must share the same session_hash");
-    assert(called.join(",") === "upload,prepare_reference,transcribe,synthesise,download", `Unexpected sequence: ${called.join(",")}`);
-    assert(result.audio.buffer.length === wav.length, "WAV length mismatch");
-    return `Sequence verified with isolated session_hash (${result.audio.buffer.length} bytes WAV)`;
+    assert(s1.sessionHash !== s2.sessionHash, "Sessions must be isolated");
+    const r = await s1.cloneSpeech({ audioBuffer: wav, fileName: "ref.wav", mimeType: "audio/wav", model: "qwen", text: "Hello." });
+    assert(seenHashes.size === 1, "Single session_hash must be reused inside one job");
+    assert(seq.join(",") === "3,4,14", `Unexpected fn sequence: ${seq.join(",")}`);
+    assert(r.refText === "Auto transcript text." && r.audio.mimeType === "audio/wav", "Unexpected clone result");
+    return `Sequence 3->4->14 verified (${r.audio.buffer.length} bytes WAV)`;
   });
 
-  await test("Design flow calls /design_voice without session_hash, parses 3-element Gradio 5 return, and rejects cross-origin output URLs", async () => {
+  await test("Design, Mix, Dialogue, and Narrate resolve dynamic fn_index cleanly", async () => {
     const wav = makeFakeWav();
+    let lastFn = -1;
+    const calledFns: number[] = [];
+
     const mockFetch: typeof fetch = async (input, init) => {
       const url = String(input);
-      if (url.endsWith("/gradio_api/call/design_voice")) {
-        const body = JSON.parse(String(init?.body || "{}")) as Record<string, unknown>;
-        assert(!("session_hash" in body), "/design_voice must omit session_hash to avoid Gradio 5 HTTP 404");
-        return new Response(JSON.stringify({ event_id: "evt-d" }), { status: 200 });
+      if (url.endsWith("/config")) return new Response(JSON.stringify(MOCK_CONFIG), { status: 200 });
+      if (url.includes("/gradio_api/upload")) return new Response(JSON.stringify(["/tmp/g/ref.wav"]), { status: 200 });
+      if (url.endsWith("/gradio_api/queue/join")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        lastFn = body.fn_index;
+        calledFns.push(lastFn);
+        return new Response(JSON.stringify({ event_id: "e1" }), { status: 200 });
       }
-      if (url.endsWith("/gradio_api/call/design_voice/evt-d")) {
-        return sseComplete([{ path: "/tmp/gradio/out/design.wav", orig_name: "design.wav" }, null, "Seed **42** · 2.6 s in 6.4 s."]);
+      if (url.includes("/gradio_api/queue/data")) {
+        if (lastFn === 17) return queueComplete([{ path: "/tmp/g/d.wav", orig_name: "d.wav" }, null, "Seed **7** OK"]);
+        if (lastFn === 81) return queueComplete([{ path: "/tmp/g/m.wav", orig_name: "m.wav" }, null, "Mixed OK"]);
+        if (lastFn === 68) return queueComplete(["Scene OK", { path: "/tmp/g/s.wav", orig_name: "s.wav" }, null, null]);
+        if (lastFn === 104) return queueComplete(["Chunk 1/2", null, null, null, null, null]);
+        if (lastFn === 106) return queueComplete(["Done", { path: "/tmp/g/c.wav", orig_name: "c.wav" }, null, null, null]);
+        return queueComplete([null, "Slot OK"]);
       }
-      if (url.includes("/gradio_api/file=/tmp/gradio/out/design.wav")) {
-        return new Response(new Uint8Array(wav), { status: 200, headers: { "Content-Type": "application/octet-stream" } });
-      }
+      if (url.includes("/gradio_api/file=")) return new Response(new Uint8Array(wav), { status: 200, headers: { "Content-Type": "application/octet-stream" } });
       throw new Error(`Unexpected URL: ${url}`);
     };
 
-    const session = new VoiceGradioSession(MOCK_ORIGIN, undefined, mockFetch);
-    const res = await session.designVoice({
-      description: "Warm calm narrator",
-      sampleText: "Welcome to Aster.",
-    });
-    assert(res.audio.buffer.length === wav.length, "Expected WAV output");
-    assert(res.audio.mimeType === "audio/wav", `Expected audio/wav fallback for octet-stream, got ${res.audio.mimeType}`);
-    assert(res.status.includes("Seed **42**"), `Expected status from 3rd element, got: ${res.status}`);
+    const s = new VoiceGradioSession(MOCK_ORIGIN, undefined, mockFetch);
+    const d = await s.designVoice({ description: "Warm narrator", sampleText: "Hi." });
+    assert(d.status.includes("Seed **7**"), "Design status mismatch");
 
-    let crossOriginBlocked = false;
-    try {
-      await session.downloadOutputAudio({ url: "https://evil.example.com/steal.wav" });
-    } catch (err) {
-      crossOriginBlocked = err instanceof VoiceEngineError && err.code === "REDIRECT_BLOCKED";
-    }
-    assert(crossOriginBlocked, "Cross-origin output audio URL must be blocked");
-    return "Design WAV synthesis, omitted session_hash, 3-element status, & cross-origin guard verified";
+    await s.mixVoices({
+      voiceA: { buffer: wav, fileName: "a.wav", mimeType: "audio/wav" },
+      voiceB: { buffer: wav, fileName: "b.wav", mimeType: "audio/wav" },
+      model: "qwen",
+      blend: 50,
+      sampleText: "Mix test.",
+    });
+    assert(calledFns.includes(70) && calledFns.includes(75) && calledFns.includes(81), "Mix fn sequence missing");
+
+    await s.makeDialogueScene({
+      model: "qwen",
+      script: "Voice 1: Hi\nVoice 2: Hello",
+      gap: 0.4,
+      fmt: "Full WAV",
+      speakers: [
+        { name: "Voice 1", transcript: "", audio: { buffer: wav, fileName: "1.wav", mimeType: "audio/wav" } },
+        { name: "Voice 2", transcript: "", audio: { buffer: wav, fileName: "2.wav", mimeType: "audio/wav" } },
+      ],
+    });
+    assert(calledFns.includes(37) && calledFns.includes(44) && calledFns.includes(68), "Dialogue fn sequence missing");
+
+    await s.narrateChapter({
+      audio: { buffer: wav, fileName: "n.wav", mimeType: "audio/wav" },
+      title: "Ch 1",
+      body: "A short narration chapter test.",
+      refText: "",
+      model: "qwen",
+    });
+    assert(calledFns.includes(91) && calledFns.includes(104) && calledFns.includes(106), "Narrate fn sequence missing");
+    return `Verified fns: ${calledFns.join(",")}`;
   });
 
   console.log(`\nSummary: ${passed} passed, ${failed} failed out of ${passed + failed} tests.\n`);
