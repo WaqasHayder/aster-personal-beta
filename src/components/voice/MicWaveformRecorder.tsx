@@ -102,6 +102,8 @@ function friendlyMicError(err: unknown): string {
 
 const MAX_HISTORY_BARS = 120;
 
+type InputLevelState = "quiet" | "good" | "loud";
+
 export function MicWaveformRecorder({
   onRecorded,
   minSeconds = 10,
@@ -113,6 +115,7 @@ export function MicWaveformRecorder({
   const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [themeTick, setThemeTick] = useState(0);
+  const [inputLevel, setInputLevel] = useState<InputLevelState>("quiet");
 
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -126,6 +129,9 @@ export function MicWaveformRecorder({
   const rafRef = useRef<number | null>(null);
   const historyRef = useRef<number[]>(new Array(MAX_HISTORY_BARS).fill(0.06));
   const lastSampleTimeRef = useRef<number>(0);
+  const smoothedRmsRef = useRef<number>(0);
+  const lastLevelUpdateRef = useRef<number>(0);
+  const lastLevelStateRef = useRef<InputLevelState>("quiet");
   const discardRef = useRef(false);
   const mountedRef = useRef(true);
   const mimeRef = useRef<{ mimeType: string; ext: string }>({
@@ -234,11 +240,29 @@ export function MicWaveformRecorder({
             lastSampleTimeRef.current = now;
             analyser.getByteTimeDomainData(dataArray);
             let sumSq = 0;
+            let peak = 0;
             for (let i = 0; i < dataArray.length; i++) {
               const centered = (dataArray[i] - 128) / 128;
+              const abs = Math.abs(centered);
+              if (abs > peak) peak = abs;
               sumSq += centered * centered;
             }
             const rms = Math.sqrt(sumSq / dataArray.length);
+            // Smooth RMS slightly for a calm, readable input level indicator
+            smoothedRmsRef.current = smoothedRmsRef.current * 0.65 + rms * 0.35;
+            if (now - lastLevelUpdateRef.current >= 180) {
+              lastLevelUpdateRef.current = now;
+              const nextLevel: InputLevelState =
+                peak > 0.94 || smoothedRmsRef.current > 0.36
+                  ? "loud"
+                  : smoothedRmsRef.current < 0.025
+                  ? "quiet"
+                  : "good";
+              if (nextLevel !== lastLevelStateRef.current) {
+                lastLevelStateRef.current = nextLevel;
+                if (mountedRef.current) setInputLevel(nextLevel);
+              }
+            }
             // Boost speech levels slightly so normal speaking volume fills nicely
             const level = Math.max(0.06, Math.min(1, Math.pow(rms * 3.8, 0.8)));
             historyRef.current.push(level);
@@ -339,6 +363,10 @@ export function MicWaveformRecorder({
       streamRef.current = stream;
       historyRef.current = new Array(MAX_HISTORY_BARS).fill(0.06);
       lastSampleTimeRef.current = 0;
+      smoothedRmsRef.current = 0;
+      lastLevelUpdateRef.current = 0;
+      lastLevelStateRef.current = "quiet";
+      setInputLevel("quiet");
       chunksRef.current = [];
       discardRef.current = false;
 
@@ -460,7 +488,7 @@ export function MicWaveformRecorder({
         <div className="rounded-2xl border border-[var(--border-strong)] bg-[var(--bg-surface)] p-3.5 transition-colors sm:p-4">
           {/* Top bar: status + timer + Stop / Cancel */}
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="relative flex h-2.5 w-2.5 shrink-0">
                 <span className="absolute inline-flex h-full w-full animate-ping rounded-full bg-[var(--status-error)] opacity-70" />
                 <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-[var(--status-error)]" />
@@ -474,6 +502,25 @@ export function MicWaveformRecorder({
                   {" "}
                   / {formatTimer(maxSeconds)}
                 </span>
+              </span>
+              <span
+                role="status"
+                aria-live="polite"
+                className={cn(
+                  "rounded-full border px-2 py-0.5 text-[10px] font-medium leading-none transition-colors",
+                  inputLevel === "good" &&
+                    "border-[var(--accent)]/35 bg-[var(--accent)]/12 text-[var(--accent)]",
+                  inputLevel === "quiet" &&
+                    "border-[var(--status-warning)]/35 bg-[var(--status-warning)]/12 text-[var(--status-warning)]",
+                  inputLevel === "loud" &&
+                    "border-[var(--status-error)]/35 bg-[var(--status-error)]/12 text-[var(--status-error)]"
+                )}
+              >
+                {inputLevel === "good"
+                  ? "Good level"
+                  : inputLevel === "loud"
+                  ? "Too loud"
+                  : "Too quiet"}
               </span>
             </div>
 

@@ -173,6 +173,7 @@ export function VoiceMixTab({
   const [saveToLibrary, setSaveToLibrary] = useState(false);
   const [running, setRunning] = useState(false);
   const [sendingToClone, setSendingToClone] = useState(false);
+  const [dragOverSlot, setDragOverSlot] = useState<"A" | "B" | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [outputUrl, setOutputUrl] = useState<string | null>(null);
   const [statusText, setStatusText] = useState<string | null>(null);
@@ -282,22 +283,37 @@ export function VoiceMixTab({
 
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {[
-            { label: "Voice A", file: voiceA, set: setVoiceA },
-            { label: "Voice B", file: voiceB, set: setVoiceB },
+            { id: "A" as const, label: "Voice A", file: voiceA, set: setVoiceA },
+            { id: "B" as const, label: "Voice B", file: voiceB, set: setVoiceB },
           ].map((slot) => (
             <label
               key={slot.label}
+              onDragOver={(e) => {
+                e.preventDefault();
+                setDragOverSlot(slot.id);
+              }}
+              onDragLeave={() => {
+                setDragOverSlot((prev) => (prev === slot.id ? null : prev));
+              }}
+              onDrop={(e) => {
+                e.preventDefault();
+                setDragOverSlot(null);
+                const f = e.dataTransfer.files?.[0];
+                if (f) slot.set(f);
+              }}
               className={cn(
-                "rounded-xl bg-[var(--bg-elevated)] border border-dashed p-4 flex flex-col items-center justify-center gap-2 cursor-pointer transition-colors text-center",
-                slot.file
-                  ? "border-[var(--accent)]/50"
-                  : "border-[var(--border-default)] hover:border-[var(--accent)]/60"
+                "rounded-xl border border-dashed p-4 flex flex-col items-center justify-center gap-2 cursor-pointer transition-colors text-center",
+                dragOverSlot === slot.id
+                  ? "border-[var(--accent)] bg-[var(--accent)]/5"
+                  : slot.file
+                    ? "bg-[var(--bg-elevated)] border-[var(--accent)]/50"
+                    : "bg-[var(--bg-elevated)] border-[var(--border-default)] hover:border-[var(--accent)]/60"
               )}
             >
               <Upload className="w-4 h-4 text-[var(--accent)]" />
               <span className="text-xs font-medium text-[var(--text-primary)]">{slot.label}</span>
               <span className="text-[11px] text-[var(--text-muted)] truncate max-w-full">
-                {slot.file ? slot.file.name : "Upload WAV / MP3 / M4A"}
+                {slot.file ? slot.file.name : "Drop or click WAV / MP3 / M4A"}
               </span>
               {slot.file && <FileMetaBadges file={slot.file} />}
               <input
@@ -314,13 +330,34 @@ export function VoiceMixTab({
           ))}
         </div>
 
-        <div className="space-y-1.5">
-          <label className="flex items-center justify-between text-xs text-[var(--text-secondary)]">
+        <div className="space-y-2">
+          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[var(--text-secondary)]">
             <span>Blend Ratio (Voice A ↔ Voice B)</span>
-            <span className="font-mono text-[var(--text-primary)]">
-              {100 - blend}% A / {blend}% B
-            </span>
-          </label>
+            <div className="flex items-center gap-1.5">
+              {[
+                { label: "70/30", value: 30 },
+                { label: "50/50", value: 50 },
+                { label: "30/70", value: 70 },
+              ].map((preset) => (
+                <button
+                  key={preset.label}
+                  type="button"
+                  onClick={() => setBlend(preset.value)}
+                  className={cn(
+                    "px-2 py-0.5 rounded-full text-[10px] font-mono border transition-colors",
+                    blend === preset.value
+                      ? "bg-[var(--accent)]/12 border-[var(--accent)]/40 text-[var(--accent)]"
+                      : "bg-[var(--bg-elevated)] border-[var(--border-subtle)] text-[var(--text-muted)] hover:text-[var(--text-primary)]"
+                  )}
+                >
+                  {preset.label}
+                </button>
+              ))}
+              <span className="font-mono text-[var(--text-primary)] ml-1">
+                {100 - blend}% A / {blend}% B
+              </span>
+            </div>
+          </div>
           <input
             type="range"
             min={0}
@@ -988,6 +1025,7 @@ export function VoiceNarrateTab({ canGenerate, isAdmin, adminOnly }: SharedVoice
   const [consent, setConsent] = useState(false);
   const [saveToLibrary, setSaveToLibrary] = useState(false);
   const [running, setRunning] = useState(false);
+  const [narratorDragOver, setNarratorDragOver] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [outputUrl, setOutputUrl] = useState<string | null>(null);
   const [statusText, setStatusText] = useState<string | null>(null);
@@ -1149,7 +1187,25 @@ export function VoiceNarrateTab({ canGenerate, isAdmin, adminOnly }: SharedVoice
           </p>
         </div>
 
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div
+          onDragOver={(e) => {
+            e.preventDefault();
+            setNarratorDragOver(true);
+          }}
+          onDragLeave={() => setNarratorDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setNarratorDragOver(false);
+            const f = e.dataTransfer.files?.[0];
+            if (f) setNarratorFile(f);
+          }}
+          className={cn(
+            "flex flex-wrap items-center gap-2.5 rounded-xl border border-dashed p-3 transition-colors",
+            narratorDragOver
+              ? "border-[var(--accent)] bg-[var(--accent)]/5"
+              : "border-[var(--border-subtle)] bg-[var(--bg-elevated)]/40"
+          )}
+        >
           <label className="h-9 px-3.5 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-2 cursor-pointer transition-colors">
             <Upload className="w-3.5 h-3.5" />
             Upload narrator clip
@@ -1164,13 +1220,17 @@ export function VoiceNarrateTab({ canGenerate, isAdmin, adminOnly }: SharedVoice
               }}
             />
           </label>
-          {audioFile && (
+          {audioFile ? (
             <div className="flex flex-wrap items-center gap-2 min-w-0">
               <span className="text-xs text-[var(--text-secondary)] truncate max-w-[180px]">
                 {audioFile.name}
               </span>
               <FileMetaBadges file={audioFile} />
             </div>
+          ) : (
+            <span className="text-[11px] text-[var(--text-muted)]">
+              or drag &amp; drop an audio file here
+            </span>
           )}
           {transcribing && (
             <span className="text-xs text-[var(--accent)] inline-flex items-center gap-1.5">

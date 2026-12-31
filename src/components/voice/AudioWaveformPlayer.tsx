@@ -8,6 +8,9 @@ import {
   VolumeX,
   Download,
   AlertCircle,
+  Repeat,
+  RotateCcw,
+  RotateCw,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -252,6 +255,7 @@ export function AudioWaveformPlayer({
   const [duration, setDuration] = useState(0);
   const [speedIndex, setSpeedIndex] = useState(0);
   const [isMuted, setIsMuted] = useState(false);
+  const [isLooping, setIsLooping] = useState(false);
   const [audioError, setAudioError] = useState<string | null>(null);
   const [hoverProgress, setHoverProgress] = useState<number | null>(null);
   const [canvasWidth, setCanvasWidth] = useState(0);
@@ -461,7 +465,7 @@ export function AudioWaveformPlayer({
     };
   }, [isPlaying, duration, drawWaveform]);
 
-  // Keep audio element playbackRate & muted synchronized
+  // Keep audio element playbackRate, muted & loop synchronized
   useEffect(() => {
     if (audioRef.current) {
       audioRef.current.playbackRate = currentSpeed;
@@ -473,6 +477,12 @@ export function AudioWaveformPlayer({
       audioRef.current.muted = isMuted;
     }
   }, [isMuted, src]);
+
+  useEffect(() => {
+    if (audioRef.current) {
+      audioRef.current.loop = isLooping;
+    }
+  }, [isLooping, src]);
 
   const togglePlay = useCallback(async () => {
     const audio = audioRef.current;
@@ -498,6 +508,27 @@ export function AudioWaveformPlayer({
   const toggleMute = useCallback(() => {
     setIsMuted((prev) => !prev);
   }, []);
+
+  const toggleLoop = useCallback(() => {
+    setIsLooping((prev) => !prev);
+  }, []);
+
+  const skipBy = useCallback(
+    (deltaSeconds: number) => {
+      const audio = audioRef.current;
+      const targetDuration =
+        audio && Number.isFinite(audio.duration) && audio.duration > 0
+          ? audio.duration
+          : duration;
+      if (!audio || targetDuration <= 0) return;
+
+      const nextTime = Math.max(0, Math.min(targetDuration, audio.currentTime + deltaSeconds));
+      audio.currentTime = nextTime;
+      setCurrentTime(nextTime);
+      drawWaveform(nextTime / targetDuration);
+    },
+    [duration, drawWaveform]
+  );
 
   const seekToRatio = useCallback(
     (ratio: number) => {
@@ -576,20 +607,26 @@ export function AudioWaveformPlayer({
 
       if (e.key === "ArrowRight") {
         e.preventDefault();
-        const next = Math.min(duration, audio.currentTime + 5);
-        audio.currentTime = next;
-        setCurrentTime(next);
+        skipBy(5);
       } else if (e.key === "ArrowLeft") {
         e.preventDefault();
-        const next = Math.max(0, audio.currentTime - 5);
-        audio.currentTime = next;
-        setCurrentTime(next);
+        skipBy(-5);
       } else if (e.key === " ") {
         e.preventDefault();
         void togglePlay();
       }
     },
-    [duration, togglePlay]
+    [duration, skipBy, togglePlay]
+  );
+
+  const handleContainerKeyDown = useCallback(
+    (e: React.KeyboardEvent<HTMLDivElement>) => {
+      if (e.key === " " && e.target === e.currentTarget) {
+        e.preventDefault();
+        void togglePlay();
+      }
+    },
+    [togglePlay]
   );
 
   const hasHeader = !compact && (title || badge || statusText);
@@ -597,8 +634,10 @@ export function AudioWaveformPlayer({
 
   return (
     <div
+      tabIndex={0}
+      onKeyDown={handleContainerKeyDown}
       className={cn(
-        "rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition-colors",
+        "rounded-2xl border border-[var(--border-subtle)] bg-[var(--bg-surface)] text-[var(--text-primary)] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]/60",
         compact ? "p-3" : "p-4",
         className
       )}
@@ -607,6 +646,7 @@ export function AudioWaveformPlayer({
         ref={audioRef}
         src={src}
         preload="metadata"
+        loop={isLooping}
         onPlay={() => setIsPlaying(true)}
         onPause={() => setIsPlaying(false)}
         onEnded={() => {
@@ -619,6 +659,7 @@ export function AudioWaveformPlayer({
           if (Number.isFinite(d) && d > 0) setDuration(d);
           e.currentTarget.playbackRate = currentSpeed;
           e.currentTarget.muted = isMuted;
+          e.currentTarget.loop = isLooping;
         }}
         onDurationChange={(e) => {
           const d = e.currentTarget.duration;
@@ -726,6 +767,17 @@ export function AudioWaveformPlayer({
             className="block h-full w-full"
             aria-hidden="true"
           />
+          {hoverProgress !== null && (
+            <div
+              className="pointer-events-none absolute -top-7 z-10 -translate-x-1/2 rounded-md border border-[var(--border-default)] bg-[var(--bg-elevated)] px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums text-[var(--text-primary)] shadow-sm"
+              style={{
+                left: `clamp(22px, ${hoverProgress * 100}%, calc(100% - 22px))`,
+              }}
+              aria-hidden="true"
+            >
+              {formatTime(duration > 0 ? hoverProgress * duration : 0)}
+            </div>
+          )}
         </div>
       </div>
 
@@ -744,6 +796,33 @@ export function AudioWaveformPlayer({
         </div>
 
         <div className="flex items-center gap-1.5">
+          {!compact && (
+            <>
+              <button
+                type="button"
+                onClick={() => skipBy(-5)}
+                disabled={duration <= 0}
+                title="Back 5 seconds"
+                aria-label="Skip back 5 seconds"
+                className="flex h-6 items-center gap-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 font-mono text-[10px] font-medium tabular-nums text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <RotateCcw className="h-3 w-3" />
+                <span>5s</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => skipBy(5)}
+                disabled={duration <= 0}
+                title="Forward 5 seconds"
+                aria-label="Skip forward 5 seconds"
+                className="flex h-6 items-center gap-0.5 rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-1.5 font-mono text-[10px] font-medium tabular-nums text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)] disabled:cursor-not-allowed disabled:opacity-40"
+              >
+                <span>5s</span>
+                <RotateCw className="h-3 w-3" />
+              </button>
+            </>
+          )}
+
           <button
             type="button"
             onClick={cycleSpeed}
@@ -752,6 +831,22 @@ export function AudioWaveformPlayer({
             className="rounded-full border border-[var(--border-subtle)] bg-[var(--bg-elevated)] px-2 py-0.5 font-mono text-[11px] font-medium tabular-nums text-[var(--text-secondary)] transition-colors hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
           >
             {currentSpeed}x
+          </button>
+
+          <button
+            type="button"
+            onClick={toggleLoop}
+            title={isLooping ? "Loop enabled" : "Loop audio"}
+            aria-label={isLooping ? "Disable loop" : "Enable loop"}
+            aria-pressed={isLooping}
+            className={cn(
+              "flex h-6 w-6 items-center justify-center rounded-full border transition-colors",
+              isLooping
+                ? "border-[var(--accent)]/50 bg-[var(--accent)]/15 text-[var(--accent)]"
+                : "border-[var(--border-subtle)] bg-[var(--bg-elevated)] text-[var(--text-secondary)] hover:border-[var(--border-default)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+            )}
+          >
+            <Repeat className="h-3 w-3" />
           </button>
 
           <button

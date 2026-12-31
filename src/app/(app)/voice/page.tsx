@@ -23,6 +23,8 @@ import {
   Copy,
   Check,
   RefreshCw,
+  Search,
+  Clock,
 } from "lucide-react";
 import { useWorkspace } from "@/components/workspace/WorkspaceProvider";
 import { useToast } from "@/components/providers/ToastProvider";
@@ -110,21 +112,37 @@ const CLONE_EXAMPLES: Array<{ label: string; text: string }> = [
 
 const DESIGN_EXAMPLES: Array<{ label: string; description: string; sample: string }> = [
   {
-    label: "Warm narrator",
+    label: "Warm Narrator",
     description: "Warm, calm documentary narrator with crisp pacing, gentle resonance, and neutral accent.",
     sample: "Across the quiet valley, morning fog lifted slowly from the pines as the first light reached the ridge.",
   },
   {
-    label: "Podcast host",
-    description: "Friendly, energetic conversational podcast host with natural smile and clear articulation.",
+    label: "Calm Podcast Host",
+    description: "Calm, friendly conversational podcast host with relaxed pacing, natural warmth, and clear articulation.",
     sample: "Welcome back everyone — today we are breaking down a surprisingly simple idea that changes everything.",
   },
   {
-    label: "Studio announcer",
-    description: "Polished, confident studio announcer with deep tone, steady rhythm, and broadcast clarity.",
-    sample: "You are listening to Aster Voice Studio. Every sample here is synthesized on demand with AI attribution.",
+    label: "Documentary",
+    description: "Measured, authoritative documentary voice with rich depth, steady cadence, and understated emotion.",
+    sample: "For centuries, sailors navigated these northern waters using little more than the stars and memory.",
+  },
+  {
+    label: "Crisp Educator",
+    description: "Crisp, clear educator voice with bright enunciation, structured pacing, and encouraging energy.",
+    sample: "Let us break this concept into three simple steps so you can apply it right away.",
   },
 ];
+
+interface SessionTake {
+  id: string;
+  url: string;
+  label: string;
+  model: string;
+  seed: number;
+  temperature: number;
+  createdAt: number;
+  saved: boolean;
+}
 
 function isAbortError(err: unknown): boolean {
   return (
@@ -171,6 +189,9 @@ export default function VoiceStudioPage() {
   const [cloneOutputSaved, setCloneOutputSaved] = useState(false);
   const [cloneError, setCloneError] = useState<string | null>(null);
   const [cloneResultStatus, setCloneResultStatus] = useState<string | null>(null);
+  const [cloneDragOver, setCloneDragOver] = useState(false);
+  const [cloneTakes, setCloneTakes] = useState<SessionTake[]>([]);
+  const [copiedCloneSettings, setCopiedCloneSettings] = useState(false);
 
   // Design state
   const [description, setDescription] = useState("");
@@ -186,17 +207,22 @@ export default function VoiceStudioPage() {
   const [designError, setDesignError] = useState<string | null>(null);
   const [designResultStatus, setDesignResultStatus] = useState<string | null>(null);
   const [sendingDesignToClone, setSendingDesignToClone] = useState(false);
+  const [designTakes, setDesignTakes] = useState<SessionTake[]>([]);
+  const [copiedDesignSettings, setCopiedDesignSettings] = useState(false);
 
   // Private Library state
   const [libraryLoading, setLibraryLoading] = useState(false);
   const [libraryItems, setLibraryItems] = useState<StoredFileDTO[]>([]);
   const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>("all");
+  const [libraryQuery, setLibraryQuery] = useState("");
   const [sendingLibraryId, setSendingLibraryId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lastAutoTranscribedRef = useRef<File | null>(null);
   const cloneAbortRef = useRef<AbortController | null>(null);
   const designAbortRef = useRef<AbortController | null>(null);
+  const cloneTakesRef = useRef<SessionTake[]>([]);
+  const designTakesRef = useRef<SessionTake[]>([]);
 
   const refDuration = useFileDuration(refFile);
   const refDurationBadge = formatDurationBadge(refDuration);
@@ -245,14 +271,69 @@ export default function VoiceStudioPage() {
   }, [cloning]);
 
   useEffect(() => {
+    cloneTakesRef.current = cloneTakes;
+  }, [cloneTakes]);
+
+  useEffect(() => {
+    designTakesRef.current = designTakes;
+  }, [designTakes]);
+
+  useEffect(() => {
     return () => {
       cloneAbortRef.current?.abort();
       designAbortRef.current?.abort();
       if (refPreviewUrl) URL.revokeObjectURL(refPreviewUrl);
-      if (cloneOutputUrl && cloneOutputUrl.startsWith("blob:")) URL.revokeObjectURL(cloneOutputUrl);
-      if (designOutputUrl && designOutputUrl.startsWith("blob:")) URL.revokeObjectURL(designOutputUrl);
+      cloneTakesRef.current.forEach((t) => {
+        if (t.url.startsWith("blob:")) URL.revokeObjectURL(t.url);
+      });
+      designTakesRef.current.forEach((t) => {
+        if (t.url.startsWith("blob:")) URL.revokeObjectURL(t.url);
+      });
     };
-  }, [refPreviewUrl, cloneOutputUrl, designOutputUrl]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  const pushCloneTake = useCallback((take: SessionTake) => {
+    setCloneTakes((prev) => {
+      const next = [take, ...prev];
+      const evicted = next.slice(3);
+      evicted.forEach((t) => {
+        if (t.url.startsWith("blob:")) URL.revokeObjectURL(t.url);
+      });
+      return next.slice(0, 3);
+    });
+  }, []);
+
+  const pushDesignTake = useCallback((take: SessionTake) => {
+    setDesignTakes((prev) => {
+      const next = [take, ...prev];
+      const evicted = next.slice(3);
+      evicted.forEach((t) => {
+        if (t.url.startsWith("blob:")) URL.revokeObjectURL(t.url);
+      });
+      return next.slice(0, 3);
+    });
+  }, []);
+
+  const handleCopySettings = useCallback(
+    async (kind: "clone" | "design", info: { model: string; seed: number; temperature: number }) => {
+      const summary = `Aster Voice Studio (${kind}) · model=${info.model} · seed=${info.seed} · temp=${info.temperature.toFixed(2)}`;
+      try {
+        await navigator.clipboard.writeText(summary);
+        if (kind === "clone") {
+          setCopiedCloneSettings(true);
+          setTimeout(() => setCopiedCloneSettings(false), 1800);
+        } else {
+          setCopiedDesignSettings(true);
+          setTimeout(() => setCopiedDesignSettings(false), 1800);
+        }
+        toast("Settings copied to clipboard.", "success");
+      } catch {
+        toast("Could not copy settings.", "error");
+      }
+    },
+    [toast]
+  );
 
   const setSelectedReference = useCallback(
     (file: File) => {
@@ -389,9 +470,6 @@ export default function VoiceStudioPage() {
     setCloneError(null);
     setCloneResultStatus(null);
     setCloneProgress("Uploading reference audio and preparing session...");
-    if (cloneOutputUrl && cloneOutputUrl.startsWith("blob:")) {
-      URL.revokeObjectURL(cloneOutputUrl);
-    }
     setCloneOutputUrl(null);
     setCloneOutputSaved(false);
 
@@ -421,9 +499,22 @@ export default function VoiceStudioPage() {
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || `Voice cloning failed (HTTP ${res.status}).`);
         if (data.refText && !refText) setRefText(data.refText);
-        setCloneOutputUrl(data.file?.url || null);
+        const outUrl: string | null = data.file?.url || null;
+        setCloneOutputUrl(outUrl);
         setCloneOutputSaved(true);
         setCloneResultStatus(data.status || null);
+        if (outUrl) {
+          pushCloneTake({
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            url: outUrl,
+            label: scriptText.trim().slice(0, 48) || "Cloned take",
+            model,
+            seed,
+            temperature,
+            createdAt: Date.now(),
+            saved: true,
+          });
+        }
         toast("AI voice saved privately to your Library.", "success");
       } else {
         if (!res.ok) {
@@ -440,8 +531,19 @@ export default function VoiceStudioPage() {
         }
         const blob = await res.blob();
         if (blob.size === 0) throw new Error("Voice Engine returned an empty audio file.");
-        setCloneOutputUrl(URL.createObjectURL(blob));
+        const outUrl = URL.createObjectURL(blob);
+        setCloneOutputUrl(outUrl);
         setCloneOutputSaved(false);
+        pushCloneTake({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          url: outUrl,
+          label: scriptText.trim().slice(0, 48) || "Cloned take",
+          model,
+          seed,
+          temperature,
+          createdAt: Date.now(),
+          saved: false,
+        });
         toast("AI voice generated (temporary, not stored on server).", "success");
       }
     } catch (err) {
@@ -495,9 +597,6 @@ export default function VoiceStudioPage() {
 
     setDesigning(true);
     setDesignElapsed(0);
-    if (designOutputUrl && designOutputUrl.startsWith("blob:")) {
-      URL.revokeObjectURL(designOutputUrl);
-    }
     setDesignOutputUrl(null);
     setDesignOutputSaved(false);
 
@@ -523,9 +622,22 @@ export default function VoiceStudioPage() {
       if (designSave) {
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || `Voice design failed (HTTP ${res.status}).`);
-        setDesignOutputUrl(data.file?.url || null);
+        const outUrl: string | null = data.file?.url || null;
+        setDesignOutputUrl(outUrl);
         setDesignOutputSaved(true);
         setDesignResultStatus(data.status || null);
+        if (outUrl) {
+          pushDesignTake({
+            id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+            url: outUrl,
+            label: description.trim().slice(0, 48) || "Designed voice",
+            model: "qwen-design",
+            seed: designSeed,
+            temperature: designTemp,
+            createdAt: Date.now(),
+            saved: true,
+          });
+        }
         toast("Designed voice saved privately to your Library.", "success");
       } else {
         if (!res.ok) {
@@ -542,8 +654,19 @@ export default function VoiceStudioPage() {
         }
         const blob = await res.blob();
         if (blob.size === 0) throw new Error("Voice Engine returned an empty audio file.");
-        setDesignOutputUrl(URL.createObjectURL(blob));
+        const outUrl = URL.createObjectURL(blob);
+        setDesignOutputUrl(outUrl);
         setDesignOutputSaved(false);
+        pushDesignTake({
+          id: `${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+          url: outUrl,
+          label: description.trim().slice(0, 48) || "Designed voice",
+          model: "qwen-design",
+          seed: designSeed,
+          temperature: designTemp,
+          createdAt: Date.now(),
+          saved: false,
+        });
         toast("Synthetic voice generated (temporary, not stored).", "success");
       }
     } catch (err) {
@@ -573,12 +696,17 @@ export default function VoiceStudioPage() {
   };
 
   const filteredLibraryItems = useMemo(() => {
-    if (libraryFilter === "all") return libraryItems;
+    const q = libraryQuery.trim().toLowerCase();
     return libraryItems.filter((item) => {
       const meta = (item.metadata || {}) as Record<string, unknown>;
-      return normalizeLibraryMode(meta.mode) === libraryFilter;
+      const mode = normalizeLibraryMode(meta.mode);
+      if (libraryFilter !== "all" && mode !== libraryFilter) return false;
+      if (!q) return true;
+      const name = (item.originalName || item.name || "").toLowerCase();
+      const preview = typeof meta.textPreview === "string" ? meta.textPreview.toLowerCase() : "";
+      return name.includes(q) || mode.includes(q) || preview.includes(q);
     });
-  }, [libraryItems, libraryFilter]);
+  }, [libraryItems, libraryFilter, libraryQuery]);
 
   const statusPillClass = !voiceStatus?.configured
     ? "bg-[var(--bg-elevated)] text-[var(--text-muted)] border-[var(--border-default)]"
@@ -733,7 +861,29 @@ export default function VoiceStudioPage() {
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 pb-10">
             <form onSubmit={handleClone} className="lg:col-span-7 space-y-5">
               {/* Reference Audio */}
-              <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 sm:p-6 space-y-4">
+              <div
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setCloneDragOver(true);
+                }}
+                onDragLeave={(e) => {
+                  if (!e.currentTarget.contains(e.relatedTarget as Node | null)) {
+                    setCloneDragOver(false);
+                  }
+                }}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setCloneDragOver(false);
+                  const f = e.dataTransfer.files?.[0];
+                  if (f) setSelectedReference(f);
+                }}
+                className={cn(
+                  "rounded-2xl border p-5 sm:p-6 space-y-4 transition-colors",
+                  cloneDragOver
+                    ? "border-[var(--accent)] bg-[var(--accent)]/5"
+                    : "bg-[var(--bg-surface)] border-[var(--border-subtle)]"
+                )}
+              >
                 <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <h2 className="text-sm font-medium text-[var(--text-primary)]">
@@ -1059,14 +1209,30 @@ export default function VoiceStudioPage() {
                       downloadName={`aster-voice-clone-${Date.now()}.wav`}
                       statusText={cloneResultStatus}
                     />
-                    <a
-                      href={cloneOutputUrl}
-                      download={`aster-voice-clone-${Date.now()}.wav`}
-                      className="w-full h-10 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center justify-center gap-2 transition-colors"
-                    >
-                      <Download className="w-3.5 h-3.5" />
-                      Download WAV
-                    </a>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopySettings("clone", { model, seed, temperature })
+                        }
+                        className="h-10 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        {copiedCloneSettings ? (
+                          <Check className="w-3.5 h-3.5 text-[var(--accent)]" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        {copiedCloneSettings ? "Copied settings" : "Copy settings"}
+                      </button>
+                      <a
+                        href={cloneOutputUrl}
+                        download={`aster-voice-clone-${Date.now()}.wav`}
+                        className="h-10 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center justify-center gap-2 transition-colors"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Download WAV
+                      </a>
+                    </div>
                   </div>
                 ) : (
                   <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--bg-elevated)]/40 py-14 px-6 text-center space-y-2">
@@ -1077,6 +1243,64 @@ export default function VoiceStudioPage() {
                     <p className="text-[11px] text-[var(--text-muted)] max-w-xs mx-auto">
                       Each request runs in an isolated server-side session. Temporary audio is discarded immediately unless you choose to save it.
                     </p>
+                  </div>
+                )}
+
+                {cloneTakes.length > 0 && (
+                  <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                        <Clock className="w-3.5 h-3.5 text-[var(--accent)]" />
+                        Session Takes (in-memory only)
+                      </span>
+                      <span className="text-[10px] font-mono text-[var(--text-muted)]">
+                        {cloneTakes.length}/3
+                      </span>
+                    </div>
+                    <div className="space-y-2">
+                      {cloneTakes.map((take, idx) => (
+                        <div
+                          key={take.id}
+                          className="rounded-xl bg-[var(--bg-elevated)]/70 border border-[var(--border-subtle)] p-2.5 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-[11px] font-medium text-[var(--text-primary)] truncate">
+                                Take {cloneTakes.length - idx}: {take.label}
+                              </p>
+                              <p className="text-[10px] font-mono text-[var(--text-muted)]">
+                                {take.model} · seed {take.seed} · t={take.temperature.toFixed(2)}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <a
+                                href={take.url}
+                                download={`aster-clone-take-${take.seed}.wav`}
+                                className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]"
+                                title="Download take"
+                              >
+                                <Download className="w-3 h-3" />
+                              </a>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleSendToClone(take.url, `aster-clone-take-${take.seed}.wav`)
+                                }
+                                className="h-6 px-2 rounded-md bg-[var(--accent)]/10 hover:bg-[var(--accent)]/20 border border-[var(--accent)]/25 text-[10px] font-medium text-[var(--accent)]"
+                                title="Send to Clone"
+                              >
+                                Clone
+                              </button>
+                            </div>
+                          </div>
+                          <AudioWaveformPlayer
+                            src={take.url}
+                            downloadName={`aster-clone-take-${take.seed}.wav`}
+                            compact
+                          />
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>
@@ -1267,7 +1491,7 @@ export default function VoiceStudioPage() {
                       downloadName={`aster-voice-design-${Date.now()}.wav`}
                       statusText={designResultStatus}
                     />
-                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                       <button
                         type="button"
                         disabled={sendingDesignToClone}
@@ -1288,13 +1512,31 @@ export default function VoiceStudioPage() {
                         )}
                         Send to Clone
                       </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          handleCopySettings("design", {
+                            model: "qwen-design",
+                            seed: designSeed,
+                            temperature: designTemp,
+                          })
+                        }
+                        className="h-10 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center justify-center gap-1.5 transition-colors"
+                      >
+                        {copiedDesignSettings ? (
+                          <Check className="w-3.5 h-3.5 text-[var(--accent)]" />
+                        ) : (
+                          <Copy className="w-3.5 h-3.5" />
+                        )}
+                        {copiedDesignSettings ? "Copied" : "Copy settings"}
+                      </button>
                       <a
                         href={designOutputUrl}
                         download={`aster-voice-design-${Date.now()}.wav`}
                         className="h-10 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center justify-center gap-2 transition-colors"
                       >
                         <Download className="w-3.5 h-3.5" />
-                        Download WAV
+                        Download
                       </a>
                     </div>
                   </div>
@@ -1307,6 +1549,64 @@ export default function VoiceStudioPage() {
                     <p className="text-[11px] text-[var(--text-muted)] max-w-xs mx-auto">
                       Describe tone, warmth, pace, and style to synthesize an original AI voice sample.
                     </p>
+                  </div>
+                )}
+
+                {designTakes.length > 0 && (
+                  <div className="pt-3 border-t border-[var(--border-subtle)] space-y-2.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="inline-flex items-center gap-1.5 text-[11px] font-medium text-[var(--text-secondary)]">
+                        <Clock className="w-3.5 h-3.5 text-[var(--accent)]" />
+                        Session Takes (in-memory only)
+                      </span>
+                      <span className="text-[10px] font-mono text-[var(--text-muted)]">
+                        {designTakes.length}/3
+                      </span>
+                    </div>
+                    <div className="space-y-2">
+                      {designTakes.map((take, idx) => (
+                        <div
+                          key={take.id}
+                          className="rounded-xl bg-[var(--bg-elevated)]/70 border border-[var(--border-subtle)] p-2.5 space-y-2"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="min-w-0">
+                              <p className="text-[11px] font-medium text-[var(--text-primary)] truncate">
+                                Take {designTakes.length - idx}: {take.label}
+                              </p>
+                              <p className="text-[10px] font-mono text-[var(--text-muted)]">
+                                seed {take.seed} · t={take.temperature.toFixed(2)}
+                              </p>
+                            </div>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <a
+                                href={take.url}
+                                download={`aster-design-take-${take.seed}.wav`}
+                                className="p-1.5 rounded-lg hover:bg-[var(--bg-hover)] text-[var(--text-secondary)]"
+                                title="Download take"
+                              >
+                                <Download className="w-3 h-3" />
+                              </a>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  handleSendToClone(take.url, `aster-design-take-${take.seed}.wav`)
+                                }
+                                className="h-6 px-2 rounded-md bg-[var(--accent)]/10 hover:bg-[var(--accent)]/20 border border-[var(--accent)]/25 text-[10px] font-medium text-[var(--accent)]"
+                                title="Send to Clone"
+                              >
+                                Clone
+                              </button>
+                            </div>
+                          </div>
+                          <AudioWaveformPlayer
+                            src={take.url}
+                            downloadName={`aster-design-take-${take.seed}.wav`}
+                            compact
+                          />
+                        </div>
+                      ))}
+                    </div>
                   </div>
                 )}
               </div>
@@ -1341,36 +1641,51 @@ export default function VoiceStudioPage() {
         {/* PRIVATE LIBRARY TAB */}
         {activeTab === "library" && (
           <div className="pb-10 space-y-4">
-            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
-              <div className="flex flex-wrap items-center gap-1.5">
-                {LIBRARY_FILTERS.map((f) => {
-                  const active = libraryFilter === f.id;
-                  return (
-                    <button
-                      key={f.id}
-                      type="button"
-                      onClick={() => setLibraryFilter(f.id)}
-                      className={cn(
-                        "px-3 py-1 rounded-full text-xs font-medium border transition-colors",
-                        active
-                          ? "bg-[var(--accent)]/12 text-[var(--accent)] border-[var(--accent)]/35"
-                          : "bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
-                      )}
-                    >
-                      {f.label}
-                    </button>
-                  );
-                })}
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {LIBRARY_FILTERS.map((f) => {
+                    const active = libraryFilter === f.id;
+                    return (
+                      <button
+                        key={f.id}
+                        type="button"
+                        onClick={() => setLibraryFilter(f.id)}
+                        className={cn(
+                          "px-3 py-1 rounded-full text-xs font-medium border transition-colors",
+                          active
+                            ? "bg-[var(--accent)]/12 text-[var(--accent)] border-[var(--accent)]/35"
+                            : "bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                        )}
+                      >
+                        {f.label}
+                      </button>
+                    );
+                  })}
+                  <span className="ml-1 px-2 py-0.5 rounded-full text-[10px] font-mono bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
+                    {filteredLibraryItems.length} clip{filteredLibraryItems.length === 1 ? "" : "s"}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={loadLibrary}
+                  disabled={libraryLoading}
+                  className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent)] hover:underline disabled:opacity-50 self-start sm:self-auto"
+                >
+                  <RefreshCw className={cn("w-3.5 h-3.5", libraryLoading && "animate-spin")} />
+                  Refresh
+                </button>
               </div>
-              <button
-                type="button"
-                onClick={loadLibrary}
-                disabled={libraryLoading}
-                className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent)] hover:underline disabled:opacity-50 self-start sm:self-auto"
-              >
-                <RefreshCw className={cn("w-3.5 h-3.5", libraryLoading && "animate-spin")} />
-                Refresh
-              </button>
+              <div className="relative max-w-sm">
+                <Search className="w-3.5 h-3.5 text-[var(--text-muted)] absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" />
+                <input
+                  type="search"
+                  value={libraryQuery}
+                  onChange={(e) => setLibraryQuery(e.target.value)}
+                  placeholder="Search filename, mode, or transcript..."
+                  className="w-full h-9 pl-9 pr-3 rounded-xl bg-[var(--bg-surface)] border border-[var(--border-default)] focus:border-[var(--accent)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none"
+                />
+              </div>
             </div>
 
             {libraryLoading ? (
