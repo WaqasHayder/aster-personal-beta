@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useRef, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Upload,
   Loader2,
@@ -11,14 +11,101 @@ import {
   Sliders,
   Users,
   BookOpen,
+  X,
+  Copy,
+  Check,
+  Mic,
+  Sparkles,
 } from "lucide-react";
 import { useToast } from "@/components/providers/ToastProvider";
+import {
+  AudioWaveformPlayer,
+  GeneratingWaveform,
+} from "@/components/voice/AudioWaveformPlayer";
 import { cn } from "@/lib/utils";
 
 interface SharedVoiceTabProps {
   canGenerate: boolean;
   isAdmin: boolean;
   adminOnly: boolean;
+  onSendToClone?: (url: string, label: string) => void | Promise<void>;
+}
+
+const DIALOGUE_EXAMPLES: Array<{ label: string; script: string }> = [
+  {
+    label: "Podcast intro",
+    script:
+      "Voice 1: Welcome back to Aster Radio — today we are talking about calm software design.\nVoice 2: Thanks for having me! It is great to slow down and talk craft.",
+  },
+  {
+    label: "Product demo",
+    script:
+      "Voice 1: Want to preview a new script without booking a studio?\nVoice 2: Just upload a clean clip, hit generate, and hear it in seconds.",
+  },
+  {
+    label: "Short story",
+    script:
+      "Voice 1: The rain tapped softly against the observatory glass.\nVoice 2: Look up — the clouds are finally parting.",
+  },
+];
+
+const MIX_EXAMPLES: Array<{ label: string; text: string }> = [
+  {
+    label: "Narration",
+    text: "This blended voice combines two consenting speakers into a balanced, warm AI narration.",
+  },
+  {
+    label: "Announcement",
+    text: "Welcome to Aster Voice Studio. Every clip here is generated with clear AI attribution.",
+  },
+];
+
+export function formatFileSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
+}
+
+export function formatDurationBadge(seconds: number | null): string | null {
+  if (seconds === null || !Number.isFinite(seconds) || seconds <= 0) return null;
+  if (seconds < 60) return `${seconds.toFixed(1)}s`;
+  const m = Math.floor(seconds / 60);
+  const s = Math.round(seconds % 60);
+  return `${m}:${String(s).padStart(2, "0")}`;
+}
+
+export function useFileDuration(file: File | null): number | null {
+  const [duration, setDuration] = useState<number | null>(null);
+
+  useEffect(() => {
+    if (!file) {
+      setDuration(null);
+      return;
+    }
+    let cancelled = false;
+    const url = URL.createObjectURL(file);
+    const audio = new Audio();
+    audio.preload = "metadata";
+    audio.onloadedmetadata = () => {
+      if (!cancelled && Number.isFinite(audio.duration)) {
+        setDuration(audio.duration);
+      }
+      URL.revokeObjectURL(url);
+    };
+    audio.onerror = () => {
+      if (!cancelled) setDuration(null);
+      URL.revokeObjectURL(url);
+    };
+    audio.src = url;
+    return () => {
+      cancelled = true;
+      audio.src = "";
+      URL.revokeObjectURL(url);
+    };
+  }, [file]);
+
+  return duration;
 }
 
 function useElapsed(active: boolean) {
@@ -44,31 +131,68 @@ function decodeStatus(res: Response): string | null {
   }
 }
 
-export function VoiceMixTab({ canGenerate, isAdmin, adminOnly }: SharedVoiceTabProps) {
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === "AbortError") ||
+    (err instanceof Error && err.name === "AbortError")
+  );
+}
+
+function FileMetaBadges({ file }: { file: File }) {
+  const duration = useFileDuration(file);
+  const durLabel = formatDurationBadge(duration);
+  return (
+    <div className="flex flex-wrap items-center gap-1.5">
+      <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-[var(--bg-surface)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
+        {formatFileSize(file.size)}
+      </span>
+      {durLabel && (
+        <span className="px-1.5 py-0.5 rounded-md text-[10px] font-mono bg-[var(--accent)]/10 border border-[var(--accent)]/25 text-[var(--accent)]">
+          {durLabel}
+        </span>
+      )}
+    </div>
+  );
+}
+
+export function VoiceMixTab({
+  canGenerate,
+  isAdmin,
+  adminOnly,
+  onSendToClone,
+}: SharedVoiceTabProps) {
   const { toast } = useToast();
   const [voiceA, setVoiceA] = useState<File | null>(null);
   const [voiceB, setVoiceB] = useState<File | null>(null);
   const [model, setModel] = useState<"qwen" | "zonos3-mini">("qwen");
   const [blend, setBlend] = useState(50);
-  const [sampleText, setSampleText] = useState(
-    "This blended voice combines two consenting speakers into a balanced AI narration."
-  );
+  const [sampleText, setSampleText] = useState(MIX_EXAMPLES[0].text);
   const [seed, setSeed] = useState(-1);
   const [temperature, setTemperature] = useState(0.9);
   const [consent, setConsent] = useState(false);
   const [saveToLibrary, setSaveToLibrary] = useState(false);
   const [running, setRunning] = useState(false);
+  const [sendingToClone, setSendingToClone] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [outputUrl, setOutputUrl] = useState<string | null>(null);
   const [statusText, setStatusText] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
   const elapsed = useElapsed(running);
 
   useEffect(() => {
     return () => {
+      abortRef.current?.abort();
       if (outputUrl?.startsWith("blob:")) URL.revokeObjectURL(outputUrl);
     };
   }, [outputUrl]);
+
+  const handleCancel = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setRunning(false);
+    toast("Voice mixing cancelled.", "info");
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -82,6 +206,10 @@ export function VoiceMixTab({ canGenerate, isAdmin, adminOnly }: SharedVoiceTabP
       setError("Please confirm consent for both reference voices.");
       return;
     }
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     setRunning(true);
     if (outputUrl?.startsWith("blob:")) URL.revokeObjectURL(outputUrl);
@@ -100,7 +228,11 @@ export function VoiceMixTab({ canGenerate, isAdmin, adminOnly }: SharedVoiceTabP
       fd.append("consentConfirmed", "true");
       fd.append("saveToLibrary", String(saveToLibrary));
 
-      const res = await fetch("/api/voice/mix", { method: "POST", body: fd });
+      const res = await fetch("/api/voice/mix", {
+        method: "POST",
+        body: fd,
+        signal: controller.signal,
+      });
       if (saveToLibrary) {
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || `Voice mix failed (HTTP ${res.status}).`);
@@ -120,10 +252,14 @@ export function VoiceMixTab({ canGenerate, isAdmin, adminOnly }: SharedVoiceTabP
         toast("Mixed AI voice generated.", "success");
       }
     } catch (err) {
+      if (isAbortError(err)) return;
       const msg = err instanceof Error ? err.message : "Voice mix failed.";
       setError(msg);
       toast(msg, "error");
     } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
       setRunning(false);
     }
   };
@@ -151,13 +287,19 @@ export function VoiceMixTab({ canGenerate, isAdmin, adminOnly }: SharedVoiceTabP
           ].map((slot) => (
             <label
               key={slot.label}
-              className="rounded-xl bg-[var(--bg-elevated)] border border-dashed border-[var(--border-default)] hover:border-[var(--accent)]/60 p-4 flex flex-col items-center justify-center gap-1.5 cursor-pointer transition-colors text-center"
+              className={cn(
+                "rounded-xl bg-[var(--bg-elevated)] border border-dashed p-4 flex flex-col items-center justify-center gap-2 cursor-pointer transition-colors text-center",
+                slot.file
+                  ? "border-[var(--accent)]/50"
+                  : "border-[var(--border-default)] hover:border-[var(--accent)]/60"
+              )}
             >
               <Upload className="w-4 h-4 text-[var(--accent)]" />
               <span className="text-xs font-medium text-[var(--text-primary)]">{slot.label}</span>
               <span className="text-[11px] text-[var(--text-muted)] truncate max-w-full">
                 {slot.file ? slot.file.name : "Upload WAV / MP3 / M4A"}
               </span>
+              {slot.file && <FileMetaBadges file={slot.file} />}
               <input
                 type="file"
                 accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm,.flac"
@@ -225,14 +367,34 @@ export function VoiceMixTab({ canGenerate, isAdmin, adminOnly }: SharedVoiceTabP
           />
         </div>
 
-        <textarea
-          value={sampleText}
-          onChange={(e) => setSampleText(e.target.value)}
-          rows={3}
-          maxLength={2000}
-          placeholder="Sample line to speak with the blended voice..."
-          className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] focus:border-[var(--accent)] text-sm text-[var(--text-primary)] outline-none resize-y"
-        />
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="text-xs font-medium text-[var(--text-secondary)]">Sample line</label>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {MIX_EXAMPLES.map((ex) => (
+                <button
+                  key={ex.label}
+                  type="button"
+                  onClick={() => setSampleText(ex.text)}
+                  className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                >
+                  {ex.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <textarea
+            value={sampleText}
+            onChange={(e) => setSampleText(e.target.value)}
+            rows={3}
+            maxLength={2000}
+            placeholder="Sample line to speak with the blended voice..."
+            className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] focus:border-[var(--accent)] text-sm text-[var(--text-primary)] outline-none resize-y"
+          />
+          <p className="text-[11px] font-mono text-[var(--text-muted)] text-right">
+            {sampleText.length.toLocaleString()} / 2,000 chars
+          </p>
+        </div>
 
         <label className="inline-flex items-center gap-2 text-xs text-[var(--text-secondary)] cursor-pointer">
           <input
@@ -290,31 +452,75 @@ export function VoiceMixTab({ canGenerate, isAdmin, adminOnly }: SharedVoiceTabP
       </form>
 
       <div className="lg:col-span-5">
-        <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 sm:p-6 space-y-4">
-          <h3 className="text-sm font-medium text-[var(--text-primary)]">Output Preview</h3>
-          {outputUrl ? (
-            <div className="space-y-4">
-              <div className="rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] p-4 space-y-3">
-                <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-                  <FileAudio className="w-4 h-4 text-[var(--accent)]" />
-                  <span>AI-generated mixed WAV</span>
-                  {saved && (
-                    <span className="ml-auto text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400">
-                      Saved privately
-                    </span>
-                  )}
-                </div>
-                <audio controls src={outputUrl} className="w-full h-10" />
-                {statusText && <p className="text-[11px] text-[var(--text-muted)]">{statusText}</p>}
-              </div>
-              <a
-                href={outputUrl}
-                download={`aster-mix-${Date.now()}.wav`}
-                className="w-full h-10 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center justify-center gap-2 transition-colors"
+        <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 sm:p-6 space-y-4 lg:sticky lg:top-6">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-medium text-[var(--text-primary)]">Output Preview</h3>
+            {saved && (
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/25">
+                Saved privately
+              </span>
+            )}
+          </div>
+
+          {running ? (
+            <div className="space-y-3">
+              <GeneratingWaveform
+                label="Blending voices in isolated session..."
+                elapsedSeconds={elapsed}
+              />
+              <button
+                type="button"
+                onClick={handleCancel}
+                className="w-full h-9 rounded-xl bg-[var(--bg-elevated)] hover:bg-red-500/10 border border-[var(--border-default)] hover:border-red-500/35 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--status-error)] inline-flex items-center justify-center gap-1.5 transition-colors"
               >
-                <Download className="w-3.5 h-3.5" />
-                Download WAV
-              </a>
+                <X className="w-3.5 h-3.5" />
+                Cancel generation
+              </button>
+            </div>
+          ) : outputUrl ? (
+            <div className="space-y-3">
+              <AudioWaveformPlayer
+                src={outputUrl}
+                title="AI-generated mixed voice"
+                badge={`${100 - blend}/${blend} mix`}
+                downloadName={`aster-mix-${Date.now()}.wav`}
+                statusText={statusText}
+              />
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                {onSendToClone && (
+                  <button
+                    type="button"
+                    disabled={sendingToClone}
+                    onClick={async () => {
+                      setSendingToClone(true);
+                      try {
+                        await onSendToClone(outputUrl, `aster-mix-${100 - blend}-${blend}.wav`);
+                      } finally {
+                        setSendingToClone(false);
+                      }
+                    }}
+                    className="h-10 rounded-xl bg-[var(--accent)]/12 hover:bg-[var(--accent)]/20 border border-[var(--accent)]/35 text-xs font-medium text-[var(--accent)] inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+                  >
+                    {sendingToClone ? (
+                      <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                    ) : (
+                      <Mic className="w-3.5 h-3.5" />
+                    )}
+                    Send to Clone
+                  </button>
+                )}
+                <a
+                  href={outputUrl}
+                  download={`aster-mix-${Date.now()}.wav`}
+                  className={cn(
+                    "h-10 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center justify-center gap-2 transition-colors",
+                    !onSendToClone && "sm:col-span-2"
+                  )}
+                >
+                  <Download className="w-3.5 h-3.5" />
+                  Download WAV
+                </a>
+              </div>
             </div>
           ) : (
             <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--bg-elevated)]/40 py-14 px-6 text-center space-y-2">
@@ -346,9 +552,13 @@ export function VoiceDialogueTab({ canGenerate, isAdmin, adminOnly }: SharedVoic
     { name: "Voice 4", transcript: "", file: null },
   ]);
   const [model, setModel] = useState<"qwen" | "zonos3-mini">("qwen");
-  const [script, setScript] = useState("Voice 1: Welcome back to Aster.\nVoice 2: Thanks — excited to be here.");
+  const [script, setScript] = useState(
+    "Voice 1: Welcome back to Aster.\nVoice 2: Thanks — excited to be here."
+  );
   const [gap, setGap] = useState(0.4);
-  const [format, setFormat] = useState<"Full WAV" | "ZIP: WAV + line clips + subtitles">("Full WAV");
+  const [format, setFormat] = useState<"Full WAV" | "ZIP: WAV + line clips + subtitles">(
+    "Full WAV"
+  );
   const [seed, setSeed] = useState(-1);
   const [temperature, setTemperature] = useState(0.9);
   const [xvecOnly, setXvecOnly] = useState(false);
@@ -360,10 +570,12 @@ export function VoiceDialogueTab({ canGenerate, isAdmin, adminOnly }: SharedVoic
   const [outputMime, setOutputMime] = useState("audio/wav");
   const [statusText, setStatusText] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
   const elapsed = useElapsed(running);
 
   useEffect(() => {
     return () => {
+      abortRef.current?.abort();
       if (outputUrl?.startsWith("blob:")) URL.revokeObjectURL(outputUrl);
     };
   }, [outputUrl]);
@@ -373,6 +585,21 @@ export function VoiceDialogueTab({ canGenerate, isAdmin, adminOnly }: SharedVoic
   };
 
   const hasAnyFile = speakers.some((s) => Boolean(s.file));
+  const lineCount = useMemo(
+    () =>
+      script
+        .split("\n")
+        .map((l) => l.trim())
+        .filter(Boolean).length,
+    [script]
+  );
+
+  const handleCancel = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setRunning(false);
+    toast("Dialogue generation cancelled.", "info");
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -386,6 +613,10 @@ export function VoiceDialogueTab({ canGenerate, isAdmin, adminOnly }: SharedVoic
       setError("Please confirm consent for all speaker clips.");
       return;
     }
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     setRunning(true);
     if (outputUrl?.startsWith("blob:")) URL.revokeObjectURL(outputUrl);
@@ -409,7 +640,11 @@ export function VoiceDialogueTab({ canGenerate, isAdmin, adminOnly }: SharedVoic
         if (s.file) fd.append(`speakerAudio${idx + 1}`, s.file);
       });
 
-      const res = await fetch("/api/voice/dialogue", { method: "POST", body: fd });
+      const res = await fetch("/api/voice/dialogue", {
+        method: "POST",
+        body: fd,
+        signal: controller.signal,
+      });
       if (saveToLibrary && format === "Full WAV") {
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || `Dialogue failed (HTTP ${res.status}).`);
@@ -430,10 +665,14 @@ export function VoiceDialogueTab({ canGenerate, isAdmin, adminOnly }: SharedVoic
         toast("Dialogue scene generated.", "success");
       }
     } catch (err) {
+      if (isAbortError(err)) return;
       const msg = err instanceof Error ? err.message : "Dialogue generation failed.";
       setError(msg);
       toast(msg, "error");
     } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
       setRunning(false);
     }
   };
@@ -483,7 +722,10 @@ export function VoiceDialogueTab({ canGenerate, isAdmin, adminOnly }: SharedVoic
                 </label>
               </div>
               {sp.file && (
-                <p className="text-[10px] text-[var(--accent)] truncate">{sp.file.name}</p>
+                <div className="flex items-center justify-between gap-2">
+                  <p className="text-[10px] text-[var(--accent)] truncate">{sp.file.name}</p>
+                  <FileMetaBadges file={sp.file} />
+                </div>
               )}
               <input
                 value={sp.transcript}
@@ -495,14 +737,38 @@ export function VoiceDialogueTab({ canGenerate, isAdmin, adminOnly }: SharedVoic
           ))}
         </div>
 
-        <textarea
-          value={script}
-          onChange={(e) => setScript(e.target.value)}
-          rows={5}
-          maxLength={6000}
-          placeholder={"Voice 1: Hello!\nVoice 2: Welcome to Aster Voice Studio."}
-          className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] focus:border-[var(--accent)] text-sm font-mono text-[var(--text-primary)] outline-none resize-y"
-        />
+        <div className="space-y-1.5">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <label className="text-xs font-medium text-[var(--text-secondary)] flex items-center gap-1.5">
+              <Sparkles className="w-3.5 h-3.5 text-[var(--accent)]" />
+              Dialogue script
+            </label>
+            <div className="flex flex-wrap items-center gap-1.5">
+              {DIALOGUE_EXAMPLES.map((ex) => (
+                <button
+                  key={ex.label}
+                  type="button"
+                  onClick={() => setScript(ex.script)}
+                  className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                >
+                  {ex.label}
+                </button>
+              ))}
+            </div>
+          </div>
+          <textarea
+            value={script}
+            onChange={(e) => setScript(e.target.value)}
+            rows={5}
+            maxLength={6000}
+            placeholder={"Voice 1: Hello!\nVoice 2: Welcome to Aster Voice Studio."}
+            className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] focus:border-[var(--accent)] text-sm font-mono text-[var(--text-primary)] outline-none resize-y"
+          />
+          <div className="flex items-center justify-between text-[11px] font-mono text-[var(--text-muted)]">
+            <span>{lineCount} line{lineCount === 1 ? "" : "s"}</span>
+            <span>{script.length.toLocaleString()} / 6,000 chars</span>
+          </div>
+        </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <select
@@ -632,28 +898,57 @@ export function VoiceDialogueTab({ canGenerate, isAdmin, adminOnly }: SharedVoic
       </form>
 
       <div className="lg:col-span-5">
-        <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 sm:p-6 space-y-4">
-          <h3 className="text-sm font-medium text-[var(--text-primary)]">Output Preview</h3>
-          {outputUrl ? (
-            <div className="space-y-4">
-              <div className="rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] p-4 space-y-3">
-                <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-                  <FileAudio className="w-4 h-4 text-[var(--accent)]" />
-                  <span>{outputMime.includes("zip") ? "ZIP Bundle Ready" : "AI-generated Scene WAV"}</span>
-                  {saved && (
-                    <span className="ml-auto text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400">
-                      Saved privately
-                    </span>
-                  )}
+        <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 sm:p-6 space-y-4 lg:sticky lg:top-6">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-medium text-[var(--text-primary)]">Output Preview</h3>
+            {saved && (
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/25">
+                Saved privately
+              </span>
+            )}
+          </div>
+
+          {running ? (
+            <div className="space-y-3">
+              <GeneratingWaveform
+                label="Rendering multi-speaker dialogue scene..."
+                elapsedSeconds={elapsed}
+              />
+              <button
+                type="button"
+                onClick={handleCancel}
+                className="w-full h-9 rounded-xl bg-[var(--bg-elevated)] hover:bg-red-500/10 border border-[var(--border-default)] hover:border-red-500/35 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--status-error)] inline-flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+                Cancel generation
+              </button>
+            </div>
+          ) : outputUrl ? (
+            <div className="space-y-3">
+              {outputMime.startsWith("audio/") ? (
+                <AudioWaveformPlayer
+                  src={outputUrl}
+                  title="AI-generated dialogue scene"
+                  badge="Dialogue"
+                  downloadName={`aster-dialogue-${Date.now()}.wav`}
+                  statusText={statusText}
+                />
+              ) : (
+                <div className="rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] p-4 space-y-2">
+                  <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
+                    <FileAudio className="w-4 h-4 text-[var(--accent)]" />
+                    <span>ZIP Bundle Ready (WAV + line clips + subtitles)</span>
+                  </div>
+                  {statusText && <p className="text-[11px] text-[var(--text-muted)]">{statusText}</p>}
                 </div>
-                {outputMime.startsWith("audio/") && (
-                  <audio controls src={outputUrl} className="w-full h-10" />
-                )}
-                {statusText && <p className="text-[11px] text-[var(--text-muted)]">{statusText}</p>}
-              </div>
+              )}
               <a
                 href={outputUrl}
-                download={outputMime.includes("zip") ? `aster-dialogue-${Date.now()}.zip` : `aster-dialogue-${Date.now()}.wav`}
+                download={
+                  outputMime.includes("zip")
+                    ? `aster-dialogue-${Date.now()}.zip`
+                    : `aster-dialogue-${Date.now()}.wav`
+                }
                 className="w-full h-10 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center justify-center gap-2 transition-colors"
               >
                 <Download className="w-3.5 h-3.5" />
@@ -680,7 +975,9 @@ export function VoiceNarrateTab({ canGenerate, isAdmin, adminOnly }: SharedVoice
   const [title, setTitle] = useState("Chapter 1");
   const [body, setBody] = useState("");
   const [audioFile, setAudioFile] = useState<File | null>(null);
+  const [audioPreviewUrl, setAudioPreviewUrl] = useState<string | null>(null);
   const [refText, setRefText] = useState("");
+  const [copiedTranscript, setCopiedTranscript] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [model, setModel] = useState<"qwen" | "zonos3-mini">("qwen");
   const [paraGap, setParaGap] = useState(0.6);
@@ -696,13 +993,24 @@ export function VoiceNarrateTab({ canGenerate, isAdmin, adminOnly }: SharedVoice
   const [statusText, setStatusText] = useState<string | null>(null);
   const [saved, setSaved] = useState(false);
   const lastAutoRef = useRef<File | null>(null);
+  const abortRef = useRef<AbortController | null>(null);
   const elapsed = useElapsed(running);
 
   useEffect(() => {
     return () => {
+      abortRef.current?.abort();
+      if (audioPreviewUrl?.startsWith("blob:")) URL.revokeObjectURL(audioPreviewUrl);
       if (outputUrl?.startsWith("blob:")) URL.revokeObjectURL(outputUrl);
     };
-  }, [outputUrl]);
+  }, [audioPreviewUrl, outputUrl]);
+
+  const setNarratorFile = (file: File) => {
+    if (audioPreviewUrl?.startsWith("blob:")) URL.revokeObjectURL(audioPreviewUrl);
+    setAudioFile(file);
+    setAudioPreviewUrl(URL.createObjectURL(file));
+    setRefText("");
+    setCopiedTranscript(false);
+  };
 
   const runTranscribe = async (file: File) => {
     setTranscribing(true);
@@ -730,6 +1038,25 @@ export function VoiceNarrateTab({ canGenerate, isAdmin, adminOnly }: SharedVoice
     }
   }, [audioFile, consent, canGenerate, transcribing]);
 
+  const handleCopyTranscript = async () => {
+    if (!refText.trim()) return;
+    try {
+      await navigator.clipboard.writeText(refText.trim());
+      setCopiedTranscript(true);
+      toast("Transcript copied.", "success");
+      setTimeout(() => setCopiedTranscript(false), 1800);
+    } catch {
+      toast("Could not copy transcript.", "error");
+    }
+  };
+
+  const handleCancel = () => {
+    abortRef.current?.abort();
+    abortRef.current = null;
+    setRunning(false);
+    toast("Chapter narration cancelled.", "info");
+  };
+
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     setError(null);
@@ -746,6 +1073,10 @@ export function VoiceNarrateTab({ canGenerate, isAdmin, adminOnly }: SharedVoice
       setError("Enter at least 10 characters of chapter text.");
       return;
     }
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     setRunning(true);
     if (outputUrl?.startsWith("blob:")) URL.revokeObjectURL(outputUrl);
@@ -767,7 +1098,11 @@ export function VoiceNarrateTab({ canGenerate, isAdmin, adminOnly }: SharedVoice
       fd.append("consentConfirmed", "true");
       fd.append("saveToLibrary", String(saveToLibrary));
 
-      const res = await fetch("/api/voice/narrate", { method: "POST", body: fd });
+      const res = await fetch("/api/voice/narrate", {
+        method: "POST",
+        body: fd,
+        signal: controller.signal,
+      });
       if (saveToLibrary) {
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || `Narration failed (HTTP ${res.status}).`);
@@ -786,10 +1121,14 @@ export function VoiceNarrateTab({ canGenerate, isAdmin, adminOnly }: SharedVoice
         toast("Chapter narration generated.", "success");
       }
     } catch (err) {
+      if (isAbortError(err)) return;
       const msg = err instanceof Error ? err.message : "Narration failed.";
       setError(msg);
       toast(msg, "error");
     } finally {
+      if (abortRef.current === controller) {
+        abortRef.current = null;
+      }
       setRunning(false);
     }
   };
@@ -811,7 +1150,7 @@ export function VoiceNarrateTab({ canGenerate, isAdmin, adminOnly }: SharedVoice
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5">
-          <label className="h-9 px-3.5 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-2 cursor-pointer">
+          <label className="h-9 px-3.5 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-2 cursor-pointer transition-colors">
             <Upload className="w-3.5 h-3.5" />
             Upload narrator clip
             <input
@@ -820,18 +1159,18 @@ export function VoiceNarrateTab({ canGenerate, isAdmin, adminOnly }: SharedVoice
               className="hidden"
               onChange={(e) => {
                 const f = e.target.files?.[0];
-                if (f) {
-                  setAudioFile(f);
-                  setRefText("");
-                }
+                if (f) setNarratorFile(f);
                 e.target.value = "";
               }}
             />
           </label>
           {audioFile && (
-            <span className="text-xs text-[var(--text-secondary)] truncate max-w-[220px]">
-              {audioFile.name}
-            </span>
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
+              <span className="text-xs text-[var(--text-secondary)] truncate max-w-[180px]">
+                {audioFile.name}
+              </span>
+              <FileMetaBadges file={audioFile} />
+            </div>
           )}
           {transcribing && (
             <span className="text-xs text-[var(--accent)] inline-flex items-center gap-1.5">
@@ -841,14 +1180,48 @@ export function VoiceNarrateTab({ canGenerate, isAdmin, adminOnly }: SharedVoice
           )}
         </div>
 
-        {audioFile && (
-          <textarea
-            value={refText}
-            onChange={(e) => setRefText(e.target.value)}
-            rows={2}
-            placeholder="Narrator reference transcript (auto-filled by Whisper after consent)."
-            className="w-full px-3.5 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none resize-none"
-          />
+        {audioFile && audioPreviewUrl && (
+          <div className="space-y-2.5">
+            <AudioWaveformPlayer
+              src={audioPreviewUrl}
+              title={audioFile.name}
+              badge="Narrator"
+              compact
+            />
+            <div className="flex items-center justify-between gap-2">
+              <label className="text-xs font-medium text-[var(--text-secondary)]">
+                Narrator transcript
+              </label>
+              <div className="flex items-center gap-3">
+                {refText.trim() && (
+                  <button
+                    type="button"
+                    onClick={handleCopyTranscript}
+                    className="text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1"
+                  >
+                    {copiedTranscript ? (
+                      <Check className="w-3 h-3 text-[var(--accent)]" />
+                    ) : (
+                      <Copy className="w-3 h-3" />
+                    )}
+                    {copiedTranscript ? "Copied" : "Copy"}
+                  </button>
+                )}
+              </div>
+            </div>
+            {!consent && canGenerate && (
+              <p className="text-[11px] text-amber-500">
+                Check the consent box below to auto-transcribe this clip with Whisper.
+              </p>
+            )}
+            <textarea
+              value={refText}
+              onChange={(e) => setRefText(e.target.value)}
+              rows={2}
+              placeholder="Narrator reference transcript (auto-filled by Whisper after consent)."
+              className="w-full px-3.5 py-2 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] text-xs text-[var(--text-primary)] outline-none resize-none"
+            />
+          </div>
         )}
 
         <input
@@ -858,14 +1231,19 @@ export function VoiceNarrateTab({ canGenerate, isAdmin, adminOnly }: SharedVoice
           className="w-full h-9 px-3.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] focus:border-[var(--accent)] text-sm text-[var(--text-primary)] outline-none"
         />
 
-        <textarea
-          value={body}
-          onChange={(e) => setBody(e.target.value)}
-          rows={6}
-          maxLength={10000}
-          placeholder="Paste chapter text to narrate..."
-          className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] focus:border-[var(--accent)] text-sm text-[var(--text-primary)] outline-none resize-y"
-        />
+        <div className="space-y-1">
+          <textarea
+            value={body}
+            onChange={(e) => setBody(e.target.value)}
+            rows={6}
+            maxLength={10000}
+            placeholder="Paste chapter text to narrate..."
+            className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] focus:border-[var(--accent)] text-sm text-[var(--text-primary)] outline-none resize-y"
+          />
+          <p className="text-[11px] font-mono text-[var(--text-muted)] text-right">
+            {body.length.toLocaleString()} / 10,000 chars
+          </p>
+        </div>
 
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
           <select
@@ -988,23 +1366,40 @@ export function VoiceNarrateTab({ canGenerate, isAdmin, adminOnly }: SharedVoice
       </form>
 
       <div className="lg:col-span-5">
-        <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 sm:p-6 space-y-4">
-          <h3 className="text-sm font-medium text-[var(--text-primary)]">Output Preview</h3>
-          {outputUrl ? (
-            <div className="space-y-4">
-              <div className="rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] p-4 space-y-3">
-                <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-                  <FileAudio className="w-4 h-4 text-[var(--accent)]" />
-                  <span>AI-generated Chapter WAV</span>
-                  {saved && (
-                    <span className="ml-auto text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400">
-                      Saved privately
-                    </span>
-                  )}
-                </div>
-                <audio controls src={outputUrl} className="w-full h-10" />
-                {statusText && <p className="text-[11px] text-[var(--text-muted)]">{statusText}</p>}
-              </div>
+        <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 sm:p-6 space-y-4 lg:sticky lg:top-6">
+          <div className="flex items-center justify-between gap-2">
+            <h3 className="text-sm font-medium text-[var(--text-primary)]">Output Preview</h3>
+            {saved && (
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/25">
+                Saved privately
+              </span>
+            )}
+          </div>
+
+          {running ? (
+            <div className="space-y-3">
+              <GeneratingWaveform
+                label="Narrating chapter chunks..."
+                elapsedSeconds={elapsed}
+              />
+              <button
+                type="button"
+                onClick={handleCancel}
+                className="w-full h-9 rounded-xl bg-[var(--bg-elevated)] hover:bg-red-500/10 border border-[var(--border-default)] hover:border-red-500/35 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--status-error)] inline-flex items-center justify-center gap-1.5 transition-colors"
+              >
+                <X className="w-3.5 h-3.5" />
+                Cancel generation
+              </button>
+            </div>
+          ) : outputUrl ? (
+            <div className="space-y-3">
+              <AudioWaveformPlayer
+                src={outputUrl}
+                title={title.trim() || "AI-generated chapter"}
+                badge="Narration"
+                downloadName={`aster-chapter-${Date.now()}.wav`}
+                statusText={statusText}
+              />
               <a
                 href={outputUrl}
                 download={`aster-chapter-${Date.now()}.wav`}

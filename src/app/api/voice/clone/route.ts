@@ -2,10 +2,12 @@ import { NextRequest, NextResponse } from "next/server";
 import { requireUser } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { checkRateLimit, rateLimitResponse } from "@/lib/rate-limit";
-import { saveUploadedFile } from "@/lib/storage";
+import { readStoredFile, saveUploadedFile } from "@/lib/storage";
 import { getVoiceEngineOrigin, getVoiceEngineSettings } from "@/lib/voice/config";
 import {
+  normalizeAudioMime,
   redactVoiceSecrets,
+  VOICE_ALLOWED_AUDIO_EXTS,
   VOICE_MAX_REF_UPLOAD_BYTES,
   VoiceEngineError,
   VoiceGradioSession,
@@ -15,13 +17,15 @@ import {
 export const runtime = "nodejs";
 export const maxDuration = 300;
 
-const ALLOWED_AUDIO_EXTS = new Set([".wav", ".mp3", ".m4a", ".ogg", ".webm", ".flac"]);
-
 function isAllowedAudioFile(file: File): boolean {
   const lowerName = (file.name || "").toLowerCase();
-  const hasAllowedExt = Array.from(ALLOWED_AUDIO_EXTS).some((ext) => lowerName.endsWith(ext));
+  const hasAllowedExt = Array.from(VOICE_ALLOWED_AUDIO_EXTS).some((ext) => lowerName.endsWith(ext));
   const hasAllowedMime = !file.type || file.type.startsWith("audio/") || file.type === "video/webm";
   return hasAllowedExt && hasAllowedMime;
+}
+
+function statusHeader(status: string): string {
+  return encodeURIComponent(redactVoiceSecrets(status || "ok").slice(0, 180));
 }
 
 export async function POST(req: NextRequest) {
@@ -73,22 +77,68 @@ export async function POST(req: NextRequest) {
     }
 
     const audio = formData.get("audio");
-    if (!(audio instanceof File)) {
+    const refAudioFileId = String(formData.get("refAudioFileId") || "").trim();
+
+    let audioBuffer: Buffer;
+    let fileName: string;
+    let mimeType: string;
+
+    if (audio instanceof File && audio.size > 0) {
+      if (audio.size > VOICE_MAX_REF_UPLOAD_BYTES) {
+        return NextResponse.json(
+          { error: "Reference audio must be between 1 byte and 15 MB." },
+          { status: 400, headers: { "X-Aster-Voice-Status": "error" } }
+        );
+      }
+      if (!isAllowedAudioFile(audio)) {
+        return NextResponse.json(
+          { error: "Unsupported audio format. Please use WAV, MP3, M4A, OGG, FLAC, or WebM." },
+          { status: 400, headers: { "X-Aster-Voice-Status": "error" } }
+        );
+      }
+      audioBuffer = Buffer.from(await audio.arrayBuffer());
+      fileName = audio.name || "reference.wav";
+      mimeType = normalizeAudioMime(fileName, audio.type);
+    } else if (refAudioFileId) {
+      const stored = await prisma.storedFile.findFirst({
+        where: { id: refAudioFileId, userId: auth.user.id },
+      });
+      if (!stored) {
+        return NextResponse.json(
+          { error: "Reference audio file not found." },
+          { status: 404, headers: { "X-Aster-Voice-Status": "error" } }
+        );
+      }
+      const lowerName = (stored.originalName || stored.name || "").toLowerCase();
+      const isAudio =
+        stored.kind === "voice_audio" ||
+        (stored.mimeType || "").startsWith("audio/") ||
+        Array.from(VOICE_ALLOWED_AUDIO_EXTS).some((ext) => lowerName.endsWith(ext));
+      if (!isAudio) {
+        return NextResponse.json(
+          { error: "Selected Library file is not a supported audio clip." },
+          { status: 400, headers: { "X-Aster-Voice-Status": "error" } }
+        );
+      }
+      if (stored.size <= 0 || stored.size > VOICE_MAX_REF_UPLOAD_BYTES) {
+        return NextResponse.json(
+          { error: "Reference audio must be between 1 byte and 15 MB." },
+          { status: 400, headers: { "X-Aster-Voice-Status": "error" } }
+        );
+      }
+      audioBuffer = await readStoredFile(stored.storagePath);
+      if (audioBuffer.length === 0 || audioBuffer.length > VOICE_MAX_REF_UPLOAD_BYTES) {
+        return NextResponse.json(
+          { error: "Reference audio must be between 1 byte and 15 MB." },
+          { status: 400, headers: { "X-Aster-Voice-Status": "error" } }
+        );
+      }
+      fileName = stored.originalName || stored.name || "reference.wav";
+      mimeType = normalizeAudioMime(fileName, stored.mimeType);
+    } else {
       return NextResponse.json(
-        { error: "Please upload or record a 10–20s reference audio clip." },
-        { status: 400 }
-      );
-    }
-    if (audio.size === 0 || audio.size > VOICE_MAX_REF_UPLOAD_BYTES) {
-      return NextResponse.json(
-        { error: "Reference audio must be between 1 byte and 15 MB." },
-        { status: 400 }
-      );
-    }
-    if (!isAllowedAudioFile(audio)) {
-      return NextResponse.json(
-        { error: "Unsupported audio format. Please use WAV, MP3, M4A, OGG, FLAC, or WebM." },
-        { status: 400 }
+        { error: "Please upload, record, or select a 10–20s reference audio clip." },
+        { status: 400, headers: { "X-Aster-Voice-Status": "error" } }
       );
     }
 
@@ -96,7 +146,7 @@ export async function POST(req: NextRequest) {
     if (text.length < 2 || text.length > 3000) {
       return NextResponse.json(
         { error: "Script text must be between 2 and 3,000 characters." },
-        { status: 400 }
+        { status: 400, headers: { "X-Aster-Voice-Status": "error" } }
       );
     }
 
@@ -111,13 +161,12 @@ export async function POST(req: NextRequest) {
     const saveToLibrary =
       formData.get("saveToLibrary") === "true" || formData.get("saveToLibrary") === "on";
 
-    const buffer = Buffer.from(await audio.arrayBuffer());
     const session = new VoiceGradioSession(origin);
     const result = await session.cloneSpeech(
       {
-        audioBuffer: buffer,
-        fileName: audio.name || "reference.wav",
-        mimeType: audio.type || "audio/wav",
+        audioBuffer,
+        fileName,
+        mimeType,
         model,
         text,
         refText,
@@ -190,7 +239,14 @@ export async function POST(req: NextRequest) {
             createdAt: storedFile.createdAt.toISOString(),
           },
         },
-        { status: 201 }
+        {
+          status: 201,
+          headers: {
+            "X-Aster-Generated": "ai-voice",
+            "X-Aster-Voice-Model": model,
+            "X-Aster-Voice-Status": statusHeader(result.status),
+          },
+        }
       );
     }
 
@@ -203,18 +259,24 @@ export async function POST(req: NextRequest) {
         "Cache-Control": "no-store",
         "X-Aster-Generated": "ai-voice",
         "X-Aster-Voice-Model": model,
-        "X-Aster-Voice-Status": encodeURIComponent((result.status || "").slice(0, 180)),
+        "X-Aster-Voice-Status": statusHeader(result.status),
       },
     });
   } catch (err) {
     if (err instanceof VoiceEngineError) {
       return NextResponse.json(
         { error: err.message, code: err.code },
-        { status: err.statusCode }
+        {
+          status: err.statusCode,
+          headers: { "X-Aster-Voice-Status": statusHeader(err.code) },
+        }
       );
     }
     const message = redactVoiceSecrets(err instanceof Error ? err.message : "Voice synthesis failed.");
     console.error("[voice/clone] error:", message);
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json(
+      { error: message },
+      { status: 500, headers: { "X-Aster-Voice-Status": "error" } }
+    );
   }
 }

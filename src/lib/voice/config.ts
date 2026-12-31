@@ -2,6 +2,8 @@ import { prisma } from "@/lib/prisma";
 import { decryptSecret, encryptSecret } from "@/lib/crypto";
 import {
   discoverVoiceCapabilities,
+  invalidateVoiceCapabilitiesCache,
+  invalidateVoiceConfigCache,
   maskVoiceOrigin,
   redactVoiceSecrets,
   validateVoiceOrigin,
@@ -134,11 +136,15 @@ export async function saveVoiceEngineSettings(input: {
 
   if (input.clearOrigin) {
     await prisma.appSetting.deleteMany({ where: { key: KEY_URL_ENC } });
+    invalidateVoiceConfigCache();
+    invalidateVoiceCapabilitiesCache();
     updates.push([KEY_LAST_STATUS, "unconfigured"]);
     updates.push([KEY_LAST_ERROR, ""]);
     updates.push([KEY_ENDPOINTS, "[]"]);
   } else if (typeof input.origin === "string" && input.origin.trim()) {
     const validated = validateVoiceOrigin(input.origin);
+    invalidateVoiceConfigCache();
+    invalidateVoiceCapabilitiesCache();
     updates.push([KEY_URL_ENC, encryptSecret(validated)]);
     updates.push([KEY_LAST_STATUS, "unverified"]);
     updates.push([KEY_LAST_ERROR, ""]);
@@ -188,7 +194,9 @@ export async function testVoiceEngineConnection(candidateOrigin?: string): Promi
 
   const now = new Date().toISOString();
   try {
-    const { capabilities, latencyMs } = await discoverVoiceCapabilities(origin);
+    const { capabilities, latencyMs } = await discoverVoiceCapabilities(origin, fetch, {
+      forceRefresh: true,
+    });
     if (shouldPersist) {
       await upsertSettings([
         [KEY_LAST_STATUS, "online"],

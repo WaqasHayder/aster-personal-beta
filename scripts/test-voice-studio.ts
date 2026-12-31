@@ -5,11 +5,14 @@
 
 import {
   discoverVoiceCapabilities,
+  invalidateVoiceConfigCache,
   maskVoiceOrigin,
+  normalizeAudioMime,
   redactVoiceSecrets,
   validateVoiceOrigin,
   VoiceEngineError,
   VoiceGradioSession,
+  type VoiceQueueProgress,
 } from "../src/lib/voice/gradio-client";
 
 const MOCK_ORIGIN = "https://mock-voice-unit-test.gradio.live";
@@ -138,6 +141,7 @@ async function main() {
   });
 
   await test("Clone flow uses isolated queue/join session_hash across prepare -> transcribe -> synthesise -> WAV", async () => {
+    invalidateVoiceConfigCache();
     const wav = makeFakeWav();
     const seenHashes = new Set<string>();
     const seq: number[] = [];
@@ -171,6 +175,212 @@ async function main() {
     assert(seq.join(",") === "3,4,14", `Unexpected fn sequence: ${seq.join(",")}`);
     assert(r.refText === "Auto transcript text." && r.audio.mimeType === "audio/wav", "Unexpected clone result");
     return `Sequence 3->4->14 verified (${r.audio.buffer.length} bytes WAV)`;
+  });
+
+  await test("Module-level /config cache hits across sessions and invalidates on 404 from queue/join", async () => {
+    const cacheOrigin = "https://mock-voice-cache-test.gradio.live";
+    invalidateVoiceConfigCache(cacheOrigin);
+    let configFetches = 0;
+    let should404Join = false;
+    let lastFn = -1;
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/config")) {
+        configFetches += 1;
+        return new Response(JSON.stringify(MOCK_CONFIG), { status: 200 });
+      }
+      if (url.endsWith("/gradio_api/queue/join")) {
+        if (should404Join) {
+          return new Response("Not Found", { status: 404 });
+        }
+        const body = JSON.parse(String(init?.body || "{}"));
+        lastFn = body.fn_index;
+        return new Response(JSON.stringify({ event_id: "e1" }), { status: 200 });
+      }
+      if (url.includes("/gradio_api/queue/data")) {
+        if (lastFn === 17) return queueComplete([{ path: "/tmp/g/d.wav", orig_name: "d.wav" }, null, "OK"]);
+      }
+      if (url.includes("/gradio_api/file=")) {
+        return new Response(new Uint8Array(makeFakeWav()), { status: 200, headers: { "Content-Type": "audio/wav" } });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const s1 = new VoiceGradioSession(cacheOrigin, undefined, mockFetch);
+    const s2 = new VoiceGradioSession(cacheOrigin, undefined, mockFetch);
+    await s1.designVoice({ description: "Clear voice", sampleText: "One." });
+    await s2.designVoice({ description: "Clear voice", sampleText: "Two." });
+    assert(configFetches === 1, `Expected 1 /config fetch across 2 sessions, got ${configFetches}`);
+
+    // Now force 404 on queue/join -> must invalidate cache
+    should404Join = true;
+    let threwExpired = false;
+    try {
+      await s2.designVoice({ description: "Clear voice", sampleText: "Three." });
+    } catch (err) {
+      threwExpired = err instanceof VoiceEngineError && err.code === "EXPIRED";
+    }
+    assert(threwExpired, "Expected EXPIRED on 404 from queue/join");
+
+    // Next call must re-fetch /config
+    should404Join = false;
+    const s3 = new VoiceGradioSession(cacheOrigin, undefined, mockFetch);
+    await s3.designVoice({ description: "Clear voice", sampleText: "Four." });
+    assert(configFetches === 2, `Expected /config re-fetch after 404 invalidation, got ${configFetches}`);
+    return `Cache hit (1 fetch / 2 calls) + invalidation on 404 (re-fetched to ${configFetches})`;
+  });
+
+  await test("SSE parser handles progress events, queue_full, unexpected_error, secret redaction, and trailing chunk", async () => {
+    const sseOrigin = "https://mock-voice-sse-test.gradio.live";
+    invalidateVoiceConfigCache(sseOrigin);
+    const progressEvents: VoiceQueueProgress[] = [];
+
+    const makeSseFetch = (rawBody: string): typeof fetch => async (input) => {
+      const url = String(input);
+      if (url.endsWith("/config")) return new Response(JSON.stringify(MOCK_CONFIG), { status: 200 });
+      if (url.endsWith("/gradio_api/queue/join")) return new Response(JSON.stringify({ event_id: "e1" }), { status: 200 });
+      if (url.includes("/gradio_api/queue/data")) {
+        return new Response(rawBody, { status: 200, headers: { "Content-Type": "text/event-stream" } });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    // Progress + trailing process_completed without blank line
+    const okStream = [
+      `data: ${JSON.stringify({ msg: "estimation", rank: 1, queue_size: 2, rank_eta: 3.5 })}\n\n`,
+      `data: ${JSON.stringify({ msg: "process_starts" })}\n\n`,
+      `data: ${JSON.stringify({ msg: "process_generating" })}\n\n`,
+      `data: ${JSON.stringify({ msg: "process_completed", success: true, output: { data: ["final-ok"] } })}`,
+    ].join("");
+    const sOk = new VoiceGradioSession(sseOrigin, undefined, makeSseFetch(okStream));
+    const out = await sOk.queueCall(17, [], {
+      label: "test_sse",
+      onProgress: (ev) => progressEvents.push(ev),
+    });
+    assert(out[0] === "final-ok", "Trailing SSE event not flushed");
+    assert(progressEvents.length === 3, `Expected 3 progress events, got ${progressEvents.length}`);
+
+    // queue_full
+    const fullStream = `data: ${JSON.stringify({ msg: "queue_full" })}\n\n`;
+    const sFull = new VoiceGradioSession(sseOrigin, undefined, makeSseFetch(fullStream));
+    let fullErr = "";
+    try {
+      await sFull.queueCall(17, [], { label: "test_full" });
+    } catch (err) {
+      fullErr = err instanceof Error ? err.message : String(err);
+    }
+    assert(fullErr.toLowerCase().includes("queue is full"), `Unexpected queue_full error: ${fullErr}`);
+
+    // unexpected_error with secret URL must redact hostname
+    const errStream = `data: ${JSON.stringify({ msg: "unexpected_error", output: { error: `Crash at ${sseOrigin}/internal` } })}\n\n`;
+    const sErr = new VoiceGradioSession(sseOrigin, undefined, makeSseFetch(errStream));
+    let leakedMsg = "";
+    try {
+      await sErr.queueCall(17, [], { label: "test_err" });
+    } catch (err) {
+      leakedMsg = err instanceof Error ? err.message : String(err);
+    }
+    assert(!leakedMsg.includes("mock-voice-sse-test") && !leakedMsg.includes("gradio.live"), "Hostname leaked in SSE error");
+    return "estimation/starts/generating/completed/queue_full/unexpected_error verified";
+  });
+
+  await test("Caller AbortSignal cancels queueCall cleanly with ABORTED code", async () => {
+    const abortOrigin = "https://mock-voice-abort-test.gradio.live";
+    invalidateVoiceConfigCache(abortOrigin);
+    const controller = new AbortController();
+
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/config")) return new Response(JSON.stringify(MOCK_CONFIG), { status: 200 });
+      if (url.endsWith("/gradio_api/queue/join")) {
+        controller.abort();
+        if (init?.signal?.aborted) {
+          const e = new Error("Aborted");
+          e.name = "AbortError";
+          throw e;
+        }
+        return new Response(JSON.stringify({ event_id: "e1" }), { status: 200 });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const s = new VoiceGradioSession(abortOrigin, undefined, mockFetch);
+    let code = "";
+    try {
+      await s.queueCall(17, [], { signal: controller.signal, label: "abort_test" });
+    } catch (err) {
+      code = err instanceof VoiceEngineError ? err.code : "";
+    }
+    assert(code === "ABORTED", `Expected ABORTED code, got ${code}`);
+    return "AbortSignal cancelled cleanly (ABORTED)";
+  });
+
+  await test("prepare_reference accepts webm/ogg/m4a/mp3/wav/flac and Dialogue/Narrate handle fallback output indexes", async () => {
+    const fallbackOrigin = "https://mock-voice-fallback-test.gradio.live";
+    invalidateVoiceConfigCache(fallbackOrigin);
+    const formats: Array<[string, string, string]> = [
+      ["clip.webm", "video/webm", "audio/webm"],
+      ["clip.ogg", "audio/ogg", "audio/ogg"],
+      ["clip.m4a", "audio/x-m4a", "audio/mp4"],
+      ["clip.mp3", "audio/mpeg", "audio/mpeg"],
+      ["clip.wav", "audio/x-wav", "audio/wav"],
+      ["clip.flac", "audio/flac", "audio/flac"],
+    ];
+    for (const [name, inputMime, expected] of formats) {
+      const got = normalizeAudioMime(name, inputMime);
+      assert(got === expected, `Expected ${expected} for ${name} (${inputMime}), got ${got}`);
+    }
+
+    const wav = makeFakeWav();
+    let lastFn = -1;
+    const mockFetch: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith("/config")) return new Response(JSON.stringify(MOCK_CONFIG), { status: 200 });
+      if (url.includes("/gradio_api/upload")) return new Response(JSON.stringify(["/tmp/g/ref.webm"]), { status: 200 });
+      if (url.endsWith("/gradio_api/queue/join")) {
+        const body = JSON.parse(String(init?.body || "{}"));
+        lastFn = body.fn_index;
+        return new Response(JSON.stringify({ event_id: "e1" }), { status: 200 });
+      }
+      if (url.includes("/gradio_api/queue/data")) {
+        // Dialogue returns ZIP in index 3 instead of index 2
+        if (lastFn === 68) {
+          return queueComplete(["Scene ZIP OK", null, null, { path: "/tmp/g/scene.zip", orig_name: "scene.zip" }]);
+        }
+        // Narrate returns WAV in index 2 instead of index 1
+        if (lastFn === 104) {
+          return queueComplete(["Narrated OK", null, { path: "/tmp/g/ch.wav", orig_name: "ch.wav" }, null, null, null]);
+        }
+        return queueComplete([null, "Slot OK"]);
+      }
+      if (url.includes("/gradio_api/file=")) {
+        return new Response(new Uint8Array(wav), { status: 200, headers: { "Content-Type": "application/octet-stream" } });
+      }
+      throw new Error(`Unexpected URL: ${url}`);
+    };
+
+    const s = new VoiceGradioSession(fallbackOrigin, undefined, mockFetch);
+    const sceneZip = await s.makeDialogueScene({
+      model: "qwen",
+      script: "Voice 1: Hi\nVoice 2: Hello",
+      gap: 0.4,
+      fmt: "ZIP: WAV + line clips + subtitles",
+      speakers: [
+        { name: "Voice 1", transcript: "", audio: { buffer: wav, fileName: "1.webm", mimeType: "video/webm" } },
+      ],
+    });
+    assert(sceneZip.output.mimeType === "application/zip", `Expected application/zip, got ${sceneZip.output.mimeType}`);
+
+    const narr = await s.narrateChapter({
+      audio: { buffer: wav, fileName: "n.m4a", mimeType: "audio/x-m4a" },
+      title: "Ch 1",
+      body: "Testing fallback output index for narration.",
+      refText: "",
+      model: "qwen",
+    });
+    assert(narr.audio.mimeType === "audio/wav", `Expected audio/wav, got ${narr.audio.mimeType}`);
+    return "6 audio formats + Dialogue ZIP & Narrate WAV fallback indexes verified";
   });
 
   await test("Design, Mix, Dialogue, and Narrate resolve dynamic fn_index cleanly", async () => {

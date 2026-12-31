@@ -27,6 +27,10 @@ const designSchema = z.object({
   saveToLibrary: z.boolean().optional().default(false),
 });
 
+function statusHeader(status: string): string {
+  return encodeURIComponent(redactVoiceSecrets(status || "ok").slice(0, 180));
+}
+
 export async function POST(req: NextRequest) {
   const auth = await requireUser();
   if (auth.error) return auth.error;
@@ -139,7 +143,13 @@ export async function POST(req: NextRequest) {
             createdAt: storedFile.createdAt.toISOString(),
           },
         },
-        { status: 201 }
+        {
+          status: 201,
+          headers: {
+            "X-Aster-Generated": "ai-voice",
+            "X-Aster-Voice-Status": statusHeader(result.status),
+          },
+        }
       );
     }
 
@@ -150,18 +160,24 @@ export async function POST(req: NextRequest) {
         "Content-Disposition": `inline; filename="aster-design-${Date.now()}.wav"`,
         "Cache-Control": "no-store",
         "X-Aster-Generated": "ai-voice",
-        "X-Aster-Voice-Status": encodeURIComponent((result.status || "").slice(0, 180)),
+        "X-Aster-Voice-Status": statusHeader(result.status),
       },
     });
   } catch (err) {
     if (err instanceof VoiceEngineError) {
       return NextResponse.json(
         { error: err.message, code: err.code },
-        { status: err.statusCode }
+        {
+          status: err.statusCode,
+          headers: { "X-Aster-Voice-Status": statusHeader(err.code) },
+        }
       );
     }
     const message = redactVoiceSecrets(err instanceof Error ? err.message : "Voice design failed.");
     console.error("[voice/design] error:", message);
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json(
+      { error: message },
+      { status: 500, headers: { "X-Aster-Voice-Status": "error" } }
+    );
   }
 }

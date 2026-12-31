@@ -1,10 +1,9 @@
 "use client";
 
-import React, { useCallback, useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import {
   Mic,
-  Square,
   Upload,
   Sparkles,
   Download,
@@ -18,18 +17,34 @@ import {
   BookOpen,
   Library as LibraryIcon,
   Wand2,
-  FileAudio,
   Lock,
   Settings2,
+  X,
+  Copy,
+  Check,
+  RefreshCw,
 } from "lucide-react";
 import { useWorkspace } from "@/components/workspace/WorkspaceProvider";
 import { useToast } from "@/components/providers/ToastProvider";
 import { AsterLoadingSpinner } from "@/components/brand/AsterLogo";
-import { VoiceMixTab, VoiceDialogueTab, VoiceNarrateTab } from "@/components/voice/VoiceExtraTabs";
+import {
+  AudioWaveformPlayer,
+  GeneratingWaveform,
+} from "@/components/voice/AudioWaveformPlayer";
+import { MicWaveformRecorder } from "@/components/voice/MicWaveformRecorder";
+import {
+  VoiceMixTab,
+  VoiceDialogueTab,
+  VoiceNarrateTab,
+  formatFileSize,
+  formatDurationBadge,
+  useFileDuration,
+} from "@/components/voice/VoiceExtraTabs";
 import type { StoredFileDTO } from "@/types/aster";
 import { cn, formatRelativeDate } from "@/lib/utils";
 
 type VoiceTab = "clone" | "design" | "mix" | "dialogue" | "narrate" | "library";
+type LibraryFilter = "all" | "clone" | "design" | "mix" | "dialogue" | "narrate";
 
 interface VoiceStatusResponse {
   configured: boolean;
@@ -66,8 +81,67 @@ const TABS: Array<{
   { id: "library", label: "Library", icon: LibraryIcon },
 ];
 
+const LIBRARY_FILTERS: Array<{ id: LibraryFilter; label: string }> = [
+  { id: "all", label: "All" },
+  { id: "clone", label: "Clone" },
+  { id: "design", label: "Design" },
+  { id: "mix", label: "Mix" },
+  { id: "dialogue", label: "Dialogue" },
+  { id: "narrate", label: "Narrate" },
+];
+
 const DEFAULT_DESIGN_SAMPLE =
   "Welcome to Aster Voice Studio. This audio clip is generated with artificial intelligence for clear, expressive narration.";
+
+const CLONE_EXAMPLES: Array<{ label: string; text: string }> = [
+  {
+    label: "Welcome",
+    text: "Hey, welcome back to Aster. I just recorded a quick sample so we can preview this voice cleanly.",
+  },
+  {
+    label: "Narrator",
+    text: "Before sunrise, the observatory dome opened quietly toward the northern sky, revealing a crisp band of stars.",
+  },
+  {
+    label: "Product note",
+    text: "This release brings real-time waveform previews, faster audio synthesis, and private library controls directly inside Aster.",
+  },
+];
+
+const DESIGN_EXAMPLES: Array<{ label: string; description: string; sample: string }> = [
+  {
+    label: "Warm narrator",
+    description: "Warm, calm documentary narrator with crisp pacing, gentle resonance, and neutral accent.",
+    sample: "Across the quiet valley, morning fog lifted slowly from the pines as the first light reached the ridge.",
+  },
+  {
+    label: "Podcast host",
+    description: "Friendly, energetic conversational podcast host with natural smile and clear articulation.",
+    sample: "Welcome back everyone — today we are breaking down a surprisingly simple idea that changes everything.",
+  },
+  {
+    label: "Studio announcer",
+    description: "Polished, confident studio announcer with deep tone, steady rhythm, and broadcast clarity.",
+    sample: "You are listening to Aster Voice Studio. Every sample here is synthesized on demand with AI attribution.",
+  },
+];
+
+function isAbortError(err: unknown): boolean {
+  return (
+    (err instanceof DOMException && err.name === "AbortError") ||
+    (err instanceof Error && err.name === "AbortError")
+  );
+}
+
+function normalizeLibraryMode(raw: unknown): LibraryFilter {
+  const mode = String(raw || "").toLowerCase();
+  if (mode.includes("design")) return "design";
+  if (mode.includes("mix")) return "mix";
+  if (mode.includes("dialogue") || mode.includes("scene")) return "dialogue";
+  if (mode.includes("narrat") || mode.includes("book") || mode.includes("chapter")) return "narrate";
+  if (mode.includes("clone")) return "clone";
+  return "clone";
+}
 
 export default function VoiceStudioPage() {
   const { user } = useWorkspace();
@@ -81,9 +155,8 @@ export default function VoiceStudioPage() {
   const [model, setModel] = useState<"qwen" | "zonos3-mini">("qwen");
   const [refFile, setRefFile] = useState<File | null>(null);
   const [refPreviewUrl, setRefPreviewUrl] = useState<string | null>(null);
-  const [recording, setRecording] = useState(false);
-  const [recordSeconds, setRecordSeconds] = useState(0);
   const [refText, setRefText] = useState("");
+  const [copiedRefText, setCopiedRefText] = useState(false);
   const [scriptText, setScriptText] = useState("");
   const [seed, setSeed] = useState<number>(-1);
   const [temperature, setTemperature] = useState<number>(0.9);
@@ -92,6 +165,7 @@ export default function VoiceStudioPage() {
   const [cloneSave, setCloneSave] = useState(false);
   const [transcribing, setTranscribing] = useState(false);
   const [cloning, setCloning] = useState(false);
+  const [cloneElapsed, setCloneElapsed] = useState(0);
   const [cloneProgress, setCloneProgress] = useState("");
   const [cloneOutputUrl, setCloneOutputUrl] = useState<string | null>(null);
   const [cloneOutputSaved, setCloneOutputSaved] = useState(false);
@@ -111,16 +185,21 @@ export default function VoiceStudioPage() {
   const [designOutputSaved, setDesignOutputSaved] = useState(false);
   const [designError, setDesignError] = useState<string | null>(null);
   const [designResultStatus, setDesignResultStatus] = useState<string | null>(null);
+  const [sendingDesignToClone, setSendingDesignToClone] = useState(false);
 
   // Private Library state
   const [libraryLoading, setLibraryLoading] = useState(false);
   const [libraryItems, setLibraryItems] = useState<StoredFileDTO[]>([]);
+  const [libraryFilter, setLibraryFilter] = useState<LibraryFilter>("all");
+  const [sendingLibraryId, setSendingLibraryId] = useState<string | null>(null);
 
   const fileInputRef = useRef<HTMLInputElement>(null);
   const lastAutoTranscribedRef = useRef<File | null>(null);
-  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
-  const chunksRef = useRef<Blob[]>([]);
-  const timerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const cloneAbortRef = useRef<AbortController | null>(null);
+  const designAbortRef = useRef<AbortController | null>(null);
+
+  const refDuration = useFileDuration(refFile);
+  const refDurationBadge = formatDurationBadge(refDuration);
 
   const loadStatus = useCallback(async () => {
     setStatusLoading(true);
@@ -157,100 +236,105 @@ export default function VoiceStudioPage() {
   }, [activeTab, loadLibrary]);
 
   useEffect(() => {
+    if (!cloning) {
+      setCloneElapsed(0);
+      return;
+    }
+    const id = setInterval(() => setCloneElapsed((s) => s + 1), 1000);
+    return () => clearInterval(id);
+  }, [cloning]);
+
+  useEffect(() => {
     return () => {
+      cloneAbortRef.current?.abort();
+      designAbortRef.current?.abort();
       if (refPreviewUrl) URL.revokeObjectURL(refPreviewUrl);
       if (cloneOutputUrl && cloneOutputUrl.startsWith("blob:")) URL.revokeObjectURL(cloneOutputUrl);
       if (designOutputUrl && designOutputUrl.startsWith("blob:")) URL.revokeObjectURL(designOutputUrl);
-      if (timerRef.current) clearInterval(timerRef.current);
     };
   }, [refPreviewUrl, cloneOutputUrl, designOutputUrl]);
 
-  const setSelectedReference = (file: File) => {
-    if (file.size > 15 * 1024 * 1024) {
-      toast("Reference audio must be 15 MB or smaller.", "error");
-      return;
-    }
-    if (refPreviewUrl) URL.revokeObjectURL(refPreviewUrl);
-    setRefFile(file);
-    setRefPreviewUrl(URL.createObjectURL(file));
-    setRefText("");
-  };
-
-  const startRecording = async () => {
-    try {
-      if (!navigator.mediaDevices?.getUserMedia) {
-        toast("Microphone recording is not supported in this browser.", "error");
+  const setSelectedReference = useCallback(
+    (file: File) => {
+      if (file.size > 15 * 1024 * 1024) {
+        toast("Reference audio must be 15 MB or smaller.", "error");
         return;
       }
-      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
-      const recorder = new MediaRecorder(stream);
-      chunksRef.current = [];
-      setRecordSeconds(0);
-      recorder.ondataavailable = (e) => {
-        if (e.data.size > 0) chunksRef.current.push(e.data);
-      };
-      recorder.onstop = () => {
-        stream.getTracks().forEach((t) => t.stop());
-        if (timerRef.current) clearInterval(timerRef.current);
-        const blob = new Blob(chunksRef.current, { type: recorder.mimeType || "audio/webm" });
-        const ext = blob.type.includes("ogg") ? "ogg" : blob.type.includes("mp4") ? "m4a" : "webm";
-        const recorded = new File([blob], `recorded-reference.${ext}`, { type: blob.type });
-        setSelectedReference(recorded);
-        setRecording(false);
-        toast("Reference recording captured. Aim for 10–20 seconds of clean speech.", "success");
-      };
-      mediaRecorderRef.current = recorder;
-      recorder.start();
-      setRecording(true);
-      timerRef.current = setInterval(() => {
-        setRecordSeconds((s) => {
-          if (s >= 24) {
-            recorder.stop();
-            return 25;
-          }
-          return s + 1;
-        });
-      }, 1000);
-    } catch {
-      toast("Could not access microphone. Check browser permissions or HTTPS.", "error");
-    }
-  };
+      setRefPreviewUrl((prev) => {
+        if (prev) URL.revokeObjectURL(prev);
+        return URL.createObjectURL(file);
+      });
+      setRefFile(file);
+      setRefText("");
+      setCopiedRefText(false);
+      lastAutoTranscribedRef.current = null;
+    },
+    [toast]
+  );
 
-  const stopRecording = () => {
-    if (mediaRecorderRef.current && mediaRecorderRef.current.state !== "inactive") {
-      mediaRecorderRef.current.stop();
-    }
-  };
+  const handleSendToClone = useCallback(
+    async (url: string, label: string) => {
+      try {
+        const res = await fetch(url);
+        if (!res.ok) throw new Error("Could not load audio clip.");
+        const blob = await res.blob();
+        if (blob.size === 0) throw new Error("Audio clip is empty.");
+        const safeName = label.endsWith(".wav") || label.endsWith(".mp3") ? label : `${label}.wav`;
+        const file = new File([blob], safeName, { type: blob.type || "audio/wav" });
+        setSelectedReference(file);
+        setActiveTab("clone");
+        toast("Loaded audio clip as Clone reference.", "success");
+      } catch (err) {
+        toast(err instanceof Error ? err.message : "Could not send audio to Clone.", "error");
+      }
+    },
+    [setSelectedReference, toast]
+  );
 
-  const handleTranscribe = useCallback(async (fileOverride?: File) => {
-    const targetFile = fileOverride || refFile;
-    if (!targetFile) {
-      toast("Upload or record a reference clip first.", "error");
-      return;
-    }
-    if (!cloneConsent) {
-      toast("Confirm you own this voice or have explicit permission first.", "error");
-      return;
-    }
-    setTranscribing(true);
-    setCloneError(null);
+  const handleCopyRefText = async () => {
+    if (!refText.trim()) return;
     try {
-      const fd = new FormData();
-      fd.append("audio", targetFile);
-      fd.append("consentConfirmed", "true");
-      const res = await fetch("/api/voice/transcribe", { method: "POST", body: fd });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || "Transcription failed.");
-      setRefText(data.transcript || "");
-      toast(data.transcript ? "Whisper transcript ready." : "No speech detected in clip.", "success");
-    } catch (err) {
-      const msg = err instanceof Error ? err.message : "Transcription failed";
-      setCloneError(msg);
-      toast(msg, "error");
-    } finally {
-      setTranscribing(false);
+      await navigator.clipboard.writeText(refText.trim());
+      setCopiedRefText(true);
+      toast("Reference transcript copied.", "success");
+      setTimeout(() => setCopiedRefText(false), 1800);
+    } catch {
+      toast("Could not copy transcript.", "error");
     }
-  }, [refFile, cloneConsent, toast]);
+  };
+
+  const handleTranscribe = useCallback(
+    async (fileOverride?: File) => {
+      const targetFile = fileOverride || refFile;
+      if (!targetFile) {
+        toast("Upload or record a reference clip first.", "error");
+        return;
+      }
+      if (!cloneConsent) {
+        toast("Confirm you own this voice or have explicit permission first.", "error");
+        return;
+      }
+      setTranscribing(true);
+      setCloneError(null);
+      try {
+        const fd = new FormData();
+        fd.append("audio", targetFile);
+        fd.append("consentConfirmed", "true");
+        const res = await fetch("/api/voice/transcribe", { method: "POST", body: fd });
+        const data = await res.json().catch(() => ({}));
+        if (!res.ok) throw new Error(data.error || "Transcription failed.");
+        setRefText(data.transcript || "");
+        toast(data.transcript ? "Whisper transcript ready." : "No speech detected in clip.", "success");
+      } catch (err) {
+        const msg = err instanceof Error ? err.message : "Transcription failed";
+        setCloneError(msg);
+        toast(msg, "error");
+      } finally {
+        setTranscribing(false);
+      }
+    },
+    [refFile, cloneConsent, toast]
+  );
 
   // Auto-transcribe immediately when a voice clip is uploaded/recorded and consent is checked
   useEffect(() => {
@@ -265,6 +349,22 @@ export default function VoiceStudioPage() {
       void handleTranscribe(refFile);
     }
   }, [refFile, cloneConsent, voiceStatus?.canGenerate, transcribing, handleTranscribe]);
+
+  const handleCancelClone = () => {
+    cloneAbortRef.current?.abort();
+    cloneAbortRef.current = null;
+    setCloning(false);
+    setCloneProgress("");
+    toast("Voice cloning cancelled.", "info");
+  };
+
+  const handleCancelDesign = () => {
+    designAbortRef.current?.abort();
+    designAbortRef.current = null;
+    setDesigning(false);
+    setDesignElapsed(0);
+    toast("Voice design cancelled.", "info");
+  };
 
   const handleClone = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -281,6 +381,10 @@ export default function VoiceStudioPage() {
       return;
     }
 
+    cloneAbortRef.current?.abort();
+    const controller = new AbortController();
+    cloneAbortRef.current = controller;
+
     setCloning(true);
     setCloneError(null);
     setCloneResultStatus(null);
@@ -290,6 +394,10 @@ export default function VoiceStudioPage() {
     }
     setCloneOutputUrl(null);
     setCloneOutputSaved(false);
+
+    const progressTimer = setTimeout(() => {
+      setCloneProgress("Synthesising AI speech on Voice Engine (usually 20–90s)...");
+    }, 2500);
 
     try {
       const fd = new FormData();
@@ -303,12 +411,11 @@ export default function VoiceStudioPage() {
       fd.append("consentConfirmed", "true");
       fd.append("saveToLibrary", String(cloneSave));
 
-      const timer = setTimeout(() => {
-        setCloneProgress("Synthesising AI speech on Voice Engine (this can take 20–90s)...");
-      }, 2500);
-
-      const res = await fetch("/api/voice/clone", { method: "POST", body: fd });
-      clearTimeout(timer);
+      const res = await fetch("/api/voice/clone", {
+        method: "POST",
+        body: fd,
+        signal: controller.signal,
+      });
 
       if (cloneSave) {
         const data = await res.json().catch(() => ({}));
@@ -338,14 +445,22 @@ export default function VoiceStudioPage() {
         toast("AI voice generated (temporary, not stored on server).", "success");
       }
     } catch (err) {
+      if (isAbortError(err)) return;
       const msg = err instanceof Error ? err.message : "Voice cloning failed";
       setCloneError(msg);
       toast(msg, "error");
     } finally {
+      clearTimeout(progressTimer);
+      if (cloneAbortRef.current === controller) {
+        cloneAbortRef.current = null;
+      }
       setCloning(false);
       setCloneProgress("");
     }
   };
+
+  const canGenerate = Boolean(voiceStatus?.canGenerate);
+  const isAdmin = user?.role === "ADMIN";
 
   const handleDesign = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -353,9 +468,10 @@ export default function VoiceStudioPage() {
     setDesignResultStatus(null);
 
     if (!canGenerate) {
-      const msg = voiceStatus?.adminOnly && !isAdmin
-        ? "Voice generation is currently restricted to Administrator accounts."
-        : "Voice Engine is not ready. Check engine status above.";
+      const msg =
+        voiceStatus?.adminOnly && !isAdmin
+          ? "Voice generation is currently restricted to Administrator accounts."
+          : "Voice Engine is not ready. Check engine status above.";
       setDesignError(msg);
       toast(msg, "error");
       return;
@@ -373,6 +489,10 @@ export default function VoiceStudioPage() {
       return;
     }
 
+    designAbortRef.current?.abort();
+    const controller = new AbortController();
+    designAbortRef.current = controller;
+
     setDesigning(true);
     setDesignElapsed(0);
     if (designOutputUrl && designOutputUrl.startsWith("blob:")) {
@@ -389,6 +509,7 @@ export default function VoiceStudioPage() {
       const res = await fetch("/api/voice/design", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: controller.signal,
         body: JSON.stringify({
           description: description.trim(),
           sampleText: designSample.trim(),
@@ -426,11 +547,15 @@ export default function VoiceStudioPage() {
         toast("Synthetic voice generated (temporary, not stored).", "success");
       }
     } catch (err) {
+      if (isAbortError(err)) return;
       const msg = err instanceof Error ? err.message : "Voice design failed";
       setDesignError(msg);
       toast(msg, "error");
     } finally {
       clearInterval(elapsedTimer);
+      if (designAbortRef.current === controller) {
+        designAbortRef.current = null;
+      }
       setDesigning(false);
       setDesignElapsed(0);
     }
@@ -447,16 +572,21 @@ export default function VoiceStudioPage() {
     }
   };
 
-  const canGenerate = Boolean(voiceStatus?.canGenerate);
-  const isAdmin = user?.role === "ADMIN";
+  const filteredLibraryItems = useMemo(() => {
+    if (libraryFilter === "all") return libraryItems;
+    return libraryItems.filter((item) => {
+      const meta = (item.metadata || {}) as Record<string, unknown>;
+      return normalizeLibraryMode(meta.mode) === libraryFilter;
+    });
+  }, [libraryItems, libraryFilter]);
 
   const statusPillClass = !voiceStatus?.configured
     ? "bg-[var(--bg-elevated)] text-[var(--text-muted)] border-[var(--border-default)]"
     : voiceStatus.status === "online"
-      ? "bg-emerald-500/12 text-emerald-400 border-emerald-500/30"
+      ? "bg-emerald-500/12 text-emerald-500 dark:text-emerald-400 border-emerald-500/30"
       : voiceStatus.status === "expired" || voiceStatus.status === "offline"
         ? "bg-red-500/12 text-[var(--status-error)] border-red-500/30"
-        : "bg-amber-500/12 text-amber-400 border-amber-500/30";
+        : "bg-amber-500/12 text-amber-500 dark:text-amber-400 border-amber-500/30";
 
   return (
     <div
@@ -497,6 +627,12 @@ export default function VoiceStudioPage() {
               >
                 <span className="w-1.5 h-1.5 rounded-full bg-current" />
                 Engine: {voiceStatus?.configured ? voiceStatus.status : "Not configured"}
+                {typeof voiceStatus?.lastLatencyMs === "number" &&
+                  voiceStatus.status === "online" && (
+                    <span className="font-mono text-[10px] opacity-80 ml-0.5">
+                      {Math.round(voiceStatus.lastLatencyMs)}ms
+                    </span>
+                  )}
               </span>
             )}
 
@@ -515,7 +651,7 @@ export default function VoiceStudioPage() {
         {/* Runtime Notices */}
         {!statusLoading && voiceStatus && !voiceStatus.configured && (
           <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 flex items-start gap-3">
-            <AlertTriangle className="w-4 h-4 text-amber-400 shrink-0 mt-0.5" />
+            <AlertTriangle className="w-4 h-4 text-amber-500 shrink-0 mt-0.5" />
             <div className="space-y-1 text-xs text-[var(--text-secondary)]">
               <p className="font-medium text-[var(--text-primary)]">Voice Engine is not connected yet</p>
               <p>
@@ -527,22 +663,24 @@ export default function VoiceStudioPage() {
           </div>
         )}
 
-        {!statusLoading && voiceStatus?.configured && (voiceStatus.status === "offline" || voiceStatus.status === "expired") && (
-          <div className="rounded-2xl bg-red-500/10 border border-red-500/25 p-4 flex items-start gap-3">
-            <AlertTriangle className="w-4 h-4 text-[var(--status-error)] shrink-0 mt-0.5" />
-            <div className="space-y-1 text-xs text-[var(--text-secondary)]">
-              <p className="font-medium text-[var(--status-error)]">
-                Voice Engine is currently {voiceStatus.status}
-              </p>
-              <p>
-                Temporary Colab tunnels rotate periodically.{" "}
-                {isAdmin
-                  ? "Update the URL in Management → Voice Engine and run a connection test."
-                  : "Please check back once the administrator refreshes the Voice Engine link."}
-              </p>
+        {!statusLoading &&
+          voiceStatus?.configured &&
+          (voiceStatus.status === "offline" || voiceStatus.status === "expired") && (
+            <div className="rounded-2xl bg-red-500/10 border border-red-500/25 p-4 flex items-start gap-3">
+              <AlertTriangle className="w-4 h-4 text-[var(--status-error)] shrink-0 mt-0.5" />
+              <div className="space-y-1 text-xs text-[var(--text-secondary)]">
+                <p className="font-medium text-[var(--status-error)]">
+                  Voice Engine is currently {voiceStatus.status}
+                </p>
+                <p>
+                  Temporary Colab tunnels rotate periodically.{" "}
+                  {isAdmin
+                    ? "Update the URL in Management → Voice Engine and run a connection test."
+                    : "Please check back once the administrator refreshes the Voice Engine link."}
+                </p>
+              </div>
             </div>
-          </div>
-        )}
+          )}
 
         {!statusLoading && voiceStatus?.adminOnly && !isAdmin && (
           <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 flex items-start gap-3">
@@ -596,7 +734,7 @@ export default function VoiceStudioPage() {
             <form onSubmit={handleClone} className="lg:col-span-7 space-y-5">
               {/* Reference Audio */}
               <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 sm:p-6 space-y-4">
-                <div className="flex items-center justify-between gap-2">
+                <div className="flex flex-wrap items-start justify-between gap-2">
                   <div>
                     <h2 className="text-sm font-medium text-[var(--text-primary)]">
                       1. Reference Audio (10–20s clean speech)
@@ -605,85 +743,119 @@ export default function VoiceStudioPage() {
                       WAV, MP3, M4A, OGG, FLAC, or WebM · max 15 MB · discarded after synthesis unless saved.
                     </p>
                   </div>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2.5">
-                  <input
-                    ref={fileInputRef}
-                    type="file"
-                    accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm,.flac"
-                    className="hidden"
-                    onChange={(e) => {
-                      const f = e.target.files?.[0];
-                      if (f) setSelectedReference(f);
-                      e.target.value = "";
-                    }}
-                  />
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="h-9 px-3.5 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-2 transition-colors"
-                  >
-                    <Upload className="w-3.5 h-3.5" />
-                    Upload clip
-                  </button>
-
-                  {!recording ? (
-                    <button
-                      type="button"
-                      onClick={startRecording}
-                      className="h-9 px-3.5 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center gap-2 transition-colors"
-                    >
-                      <Mic className="w-3.5 h-3.5 text-[var(--accent)]" />
-                      Record 10–20s
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      onClick={stopRecording}
-                      className="h-9 px-3.5 rounded-xl bg-red-500/15 hover:bg-red-500/20 border border-red-500/35 text-xs font-medium text-[var(--status-error)] inline-flex items-center gap-2 transition-colors"
-                    >
-                      <Square className="w-3 h-3 fill-current" />
-                      Stop ({recordSeconds}s)
-                    </button>
-                  )}
-
                   {refFile && (
-                    <span className="text-xs text-[var(--text-secondary)] truncate max-w-[200px]">
-                      {refFile.name}
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="px-2 py-0.5 rounded-md text-[10px] font-mono bg-[var(--bg-elevated)] border border-[var(--border-subtle)] text-[var(--text-muted)]">
+                        {formatFileSize(refFile.size)}
+                      </span>
+                      {refDurationBadge && (
+                        <span className="px-2 py-0.5 rounded-md text-[10px] font-mono bg-[var(--accent)]/12 border border-[var(--accent)]/25 text-[var(--accent)]">
+                          {refDurationBadge}
+                        </span>
+                      )}
+                    </div>
                   )}
                 </div>
 
-                {refPreviewUrl && (
-                  <div className="space-y-2.5 pt-1">
-                    <audio controls src={refPreviewUrl} className="w-full h-9" />
-                    <div className="flex items-center justify-between gap-2">
+                <div className="grid grid-cols-1 sm:grid-cols-12 gap-3 items-stretch">
+                  <div className="sm:col-span-4 flex">
+                    <input
+                      ref={fileInputRef}
+                      type="file"
+                      accept="audio/*,.wav,.mp3,.m4a,.ogg,.webm,.flac"
+                      className="hidden"
+                      onChange={(e) => {
+                        const f = e.target.files?.[0];
+                        if (f) setSelectedReference(f);
+                        e.target.value = "";
+                      }}
+                    />
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="w-full min-h-[42px] px-3.5 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center justify-center gap-2 transition-colors"
+                    >
+                      <Upload className="w-3.5 h-3.5 text-[var(--accent)]" />
+                      Upload clip
+                    </button>
+                  </div>
+
+                  <div className="sm:col-span-8">
+                    <MicWaveformRecorder
+                      onRecorded={(file) => {
+                        setSelectedReference(file);
+                        toast("Reference recording captured.", "success");
+                      }}
+                      minSeconds={10}
+                      maxSeconds={20}
+                      disabled={cloning}
+                    />
+                  </div>
+                </div>
+
+                {refPreviewUrl && refFile && (
+                  <div className="space-y-3 pt-1">
+                    <AudioWaveformPlayer
+                      src={refPreviewUrl}
+                      title={refFile.name}
+                      badge={refDurationBadge || "Reference"}
+                      downloadName={refFile.name}
+                      compact
+                    />
+
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <label className="text-xs font-medium text-[var(--text-secondary)]">
                         Reference transcript (editable)
                       </label>
-                      <button
-                        type="button"
-                        onClick={() => handleTranscribe()}
-                        disabled={transcribing || !canGenerate || !cloneConsent}
-                        className="text-xs font-medium text-[var(--accent)] hover:underline inline-flex items-center gap-1.5 disabled:opacity-50"
-                      >
-                        {transcribing && <Loader2 className="w-3 h-3 animate-spin" />}
-                        {transcribing ? "Auto-transcribing..." : "Re-transcribe (Whisper)"}
-                      </button>
+                      <div className="flex items-center gap-3">
+                        {refText.trim() && (
+                          <button
+                            type="button"
+                            onClick={handleCopyRefText}
+                            className="text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--text-primary)] inline-flex items-center gap-1 transition-colors"
+                          >
+                            {copiedRefText ? (
+                              <Check className="w-3 h-3 text-[var(--accent)]" />
+                            ) : (
+                              <Copy className="w-3 h-3" />
+                            )}
+                            {copiedRefText ? "Copied" : "Copy transcript"}
+                          </button>
+                        )}
+                        <button
+                          type="button"
+                          onClick={() => handleTranscribe()}
+                          disabled={transcribing || !canGenerate || !cloneConsent}
+                          className="text-xs font-medium text-[var(--accent)] hover:underline inline-flex items-center gap-1.5 disabled:opacity-50"
+                        >
+                          {transcribing && <Loader2 className="w-3 h-3 animate-spin" />}
+                          {transcribing ? "Auto-transcribing..." : "Re-transcribe (Whisper)"}
+                        </button>
+                      </div>
                     </div>
+
                     {!cloneConsent && canGenerate && (
-                      <p className="text-[11px] text-amber-400">
-                        Check the consent box below to auto-transcribe this clip with Whisper.
-                      </p>
+                      <div className="rounded-xl bg-amber-500/10 border border-amber-500/25 px-3 py-2 text-[11px] text-amber-600 dark:text-amber-400 flex items-center gap-2">
+                        <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                        <span>Check the voice consent box below to auto-transcribe this clip with Whisper.</span>
+                      </div>
                     )}
-                    <textarea
-                      value={refText}
-                      onChange={(e) => setRefText(e.target.value)}
-                      rows={2}
-                      placeholder="Exact words spoken in the reference clip (optional if Speaker Embedding Only is enabled)."
-                      className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] focus:border-[var(--accent)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none resize-none"
-                    />
+
+                    <div className="relative">
+                      <textarea
+                        value={refText}
+                        onChange={(e) => setRefText(e.target.value)}
+                        rows={2}
+                        placeholder="Exact words spoken in the reference clip (optional if Speaker Embedding Only is enabled)."
+                        className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] focus:border-[var(--accent)] text-xs text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none resize-none"
+                      />
+                      {transcribing && (
+                        <div className="mt-1.5 flex items-center gap-2 text-[11px] text-[var(--accent)]">
+                          <Loader2 className="w-3 h-3 animate-spin" />
+                          Listening with Whisper to fill exact transcript...
+                        </div>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>
@@ -695,10 +867,20 @@ export default function VoiceStudioPage() {
                 </h2>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  {(voiceStatus?.models || [
-                    { id: "qwen" as const, label: "Qwen3-TTS 1.7B", description: "High-clarity voice cloning." },
-                    { id: "zonos3-mini" as const, label: "Zonos3-mini", description: "Fast expressive synthesis." },
-                  ]).map((m) => (
+                  {(
+                    voiceStatus?.models || [
+                      {
+                        id: "qwen" as const,
+                        label: "Qwen3-TTS 1.7B",
+                        description: "High-clarity voice cloning.",
+                      },
+                      {
+                        id: "zonos3-mini" as const,
+                        label: "Zonos3-mini",
+                        description: "Fast expressive synthesis.",
+                      },
+                    ]
+                  ).map((m) => (
                     <button
                       key={m.id}
                       type="button"
@@ -716,14 +898,34 @@ export default function VoiceStudioPage() {
                   ))}
                 </div>
 
-                <textarea
-                  value={scriptText}
-                  onChange={(e) => setScriptText(e.target.value)}
-                  rows={4}
-                  maxLength={3000}
-                  placeholder="Enter the exact text you want the cloned voice to speak..."
-                  className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] focus:border-[var(--accent)] text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none resize-y"
-                />
+                <div className="space-y-1.5">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <label className="text-xs font-medium text-[var(--text-secondary)]">Script</label>
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      {CLONE_EXAMPLES.map((ex) => (
+                        <button
+                          key={ex.label}
+                          type="button"
+                          onClick={() => setScriptText(ex.text)}
+                          className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                        >
+                          {ex.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                  <textarea
+                    value={scriptText}
+                    onChange={(e) => setScriptText(e.target.value)}
+                    rows={4}
+                    maxLength={3000}
+                    placeholder="Enter the exact text you want the cloned voice to speak..."
+                    className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] focus:border-[var(--accent)] text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none resize-y"
+                  />
+                  <p className="text-[11px] font-mono text-[var(--text-muted)] text-right">
+                    {scriptText.length.toLocaleString()} / 3,000 chars
+                  </p>
+                </div>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                   <div className="space-y-1.5">
@@ -825,7 +1027,7 @@ export default function VoiceStudioPage() {
             {/* Output Preview */}
             <div className="lg:col-span-5">
               <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 sm:p-6 space-y-4 lg:sticky lg:top-6">
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between gap-2">
                   <h3 className="text-sm font-medium text-[var(--text-primary)]">Output Preview</h3>
                   <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[var(--accent)]">
                     <ShieldCheck className="w-3.5 h-3.5" />
@@ -833,23 +1035,30 @@ export default function VoiceStudioPage() {
                   </span>
                 </div>
 
-                {cloneOutputUrl ? (
-                  <div className="space-y-4">
-                    <div className="rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] p-4 space-y-3">
-                      <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-                        <FileAudio className="w-4 h-4 text-[var(--accent)]" />
-                        <span>AI-generated WAV output</span>
-                        {cloneOutputSaved && (
-                          <span className="ml-auto text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400">
-                            Saved privately
-                          </span>
-                        )}
-                      </div>
-                      <audio controls src={cloneOutputUrl} className="w-full h-10" />
-                      {cloneResultStatus && (
-                        <p className="text-[11px] text-[var(--text-muted)]">{cloneResultStatus}</p>
-                      )}
-                    </div>
+                {cloning ? (
+                  <div className="space-y-3">
+                    <GeneratingWaveform
+                      label={cloneProgress || "Synthesising cloned voice..."}
+                      elapsedSeconds={cloneElapsed}
+                    />
+                    <button
+                      type="button"
+                      onClick={handleCancelClone}
+                      className="w-full h-9 rounded-xl bg-[var(--bg-elevated)] hover:bg-red-500/10 border border-[var(--border-default)] hover:border-red-500/35 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--status-error)] inline-flex items-center justify-center gap-1.5 transition-colors"
+                    >
+                      <X className="w-3.5 h-3.5" />
+                      Cancel generation
+                    </button>
+                  </div>
+                ) : cloneOutputUrl ? (
+                  <div className="space-y-3">
+                    <AudioWaveformPlayer
+                      src={cloneOutputUrl}
+                      title="AI-generated cloned voice"
+                      badge={cloneOutputSaved ? "Saved privately" : model === "qwen" ? "Qwen3-TTS" : "Zonos3-mini"}
+                      downloadName={`aster-voice-clone-${Date.now()}.wav`}
+                      statusText={cloneResultStatus}
+                    />
                     <a
                       href={cloneOutputUrl}
                       download={`aster-voice-clone-${Date.now()}.wav`}
@@ -878,7 +1087,10 @@ export default function VoiceStudioPage() {
         {/* DESIGN TAB */}
         {activeTab === "design" && (
           <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 pb-10">
-            <form onSubmit={handleDesign} className="lg:col-span-7 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 sm:p-6 space-y-4">
+            <form
+              onSubmit={handleDesign}
+              className="lg:col-span-7 rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 sm:p-6 space-y-4"
+            >
               <div className="space-y-1">
                 <h2 className="text-sm font-medium text-[var(--text-primary)]">
                   Design a New Synthetic Voice
@@ -889,7 +1101,26 @@ export default function VoiceStudioPage() {
               </div>
 
               <div className="space-y-1.5">
-                <label className="text-xs font-medium text-[var(--text-secondary)]">Voice description</label>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-[var(--text-secondary)]">
+                    Voice description
+                  </label>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {DESIGN_EXAMPLES.map((ex) => (
+                      <button
+                        key={ex.label}
+                        type="button"
+                        onClick={() => {
+                          setDescription(ex.description);
+                          setDesignSample(ex.sample);
+                        }}
+                        className="px-2 py-0.5 rounded-full text-[10px] font-medium bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-subtle)] text-[var(--text-secondary)] hover:text-[var(--text-primary)] transition-colors"
+                      >
+                        {ex.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <textarea
                   value={description}
                   onChange={(e) => setDescription(e.target.value)}
@@ -898,6 +1129,9 @@ export default function VoiceStudioPage() {
                   placeholder="e.g. Warm, calm documentary narrator with crisp pacing and neutral accent."
                   className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] focus:border-[var(--accent)] text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none resize-y"
                 />
+                <p className="text-[11px] font-mono text-[var(--text-muted)] text-right">
+                  {description.length.toLocaleString()} / 1,000 chars
+                </p>
               </div>
 
               <div className="space-y-1.5">
@@ -909,6 +1143,9 @@ export default function VoiceStudioPage() {
                   maxLength={2000}
                   className="w-full px-3.5 py-2.5 rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-default)] focus:border-[var(--accent)] text-sm text-[var(--text-primary)] placeholder:text-[var(--text-muted)] outline-none resize-y"
                 />
+                <p className="text-[11px] font-mono text-[var(--text-muted)] text-right">
+                  {designSample.length.toLocaleString()} / 2,000 chars
+                </p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
@@ -996,33 +1233,70 @@ export default function VoiceStudioPage() {
             </form>
 
             <div className="lg:col-span-5">
-              <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 sm:p-6 space-y-4">
-                <h3 className="text-sm font-medium text-[var(--text-primary)]">Output Preview</h3>
-                {designOutputUrl ? (
-                  <div className="space-y-4">
-                    <div className="rounded-xl bg-[var(--bg-elevated)] border border-[var(--border-subtle)] p-4 space-y-3">
-                      <div className="flex items-center gap-2 text-xs text-[var(--text-secondary)]">
-                        <FileAudio className="w-4 h-4 text-[var(--accent)]" />
-                        <span>AI-generated WAV sample</span>
-                        {designOutputSaved && (
-                          <span className="ml-auto text-[10px] px-2 py-0.5 rounded-full bg-emerald-500/15 text-emerald-400">
-                            Saved privately
-                          </span>
-                        )}
-                      </div>
-                      <audio controls src={designOutputUrl} className="w-full h-10" />
-                      {designResultStatus && (
-                        <p className="text-[11px] text-[var(--text-muted)]">{designResultStatus}</p>
-                      )}
-                    </div>
-                    <a
-                      href={designOutputUrl}
-                      download={`aster-voice-design-${Date.now()}.wav`}
-                      className="w-full h-10 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center justify-center gap-2 transition-colors"
+              <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-5 sm:p-6 space-y-4 lg:sticky lg:top-6">
+                <div className="flex items-center justify-between gap-2">
+                  <h3 className="text-sm font-medium text-[var(--text-primary)]">Output Preview</h3>
+                  {designOutputSaved && (
+                    <span className="text-[10px] px-2 py-0.5 rounded-full bg-[var(--accent)]/15 text-[var(--accent)] border border-[var(--accent)]/25">
+                      Saved privately
+                    </span>
+                  )}
+                </div>
+
+                {designing ? (
+                  <div className="space-y-3">
+                    <GeneratingWaveform
+                      label="Designing original synthetic voice..."
+                      elapsedSeconds={designElapsed}
+                    />
+                    <button
+                      type="button"
+                      onClick={handleCancelDesign}
+                      className="w-full h-9 rounded-xl bg-[var(--bg-elevated)] hover:bg-red-500/10 border border-[var(--border-default)] hover:border-red-500/35 text-xs font-medium text-[var(--text-secondary)] hover:text-[var(--status-error)] inline-flex items-center justify-center gap-1.5 transition-colors"
                     >
-                      <Download className="w-3.5 h-3.5" />
-                      Download WAV
-                    </a>
+                      <X className="w-3.5 h-3.5" />
+                      Cancel generation
+                    </button>
+                  </div>
+                ) : designOutputUrl ? (
+                  <div className="space-y-3">
+                    <AudioWaveformPlayer
+                      src={designOutputUrl}
+                      title="AI-generated synthetic voice"
+                      badge="Design"
+                      downloadName={`aster-voice-design-${Date.now()}.wav`}
+                      statusText={designResultStatus}
+                    />
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <button
+                        type="button"
+                        disabled={sendingDesignToClone}
+                        onClick={async () => {
+                          setSendingDesignToClone(true);
+                          try {
+                            await handleSendToClone(designOutputUrl, `aster-design-${Date.now()}.wav`);
+                          } finally {
+                            setSendingDesignToClone(false);
+                          }
+                        }}
+                        className="h-10 rounded-xl bg-[var(--accent)]/12 hover:bg-[var(--accent)]/20 border border-[var(--accent)]/35 text-xs font-medium text-[var(--accent)] inline-flex items-center justify-center gap-1.5 transition-colors disabled:opacity-50"
+                      >
+                        {sendingDesignToClone ? (
+                          <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                        ) : (
+                          <Mic className="w-3.5 h-3.5" />
+                        )}
+                        Send to Clone
+                      </button>
+                      <a
+                        href={designOutputUrl}
+                        download={`aster-voice-design-${Date.now()}.wav`}
+                        className="h-10 rounded-xl bg-[var(--bg-elevated)] hover:bg-[var(--bg-hover)] border border-[var(--border-default)] text-xs font-medium text-[var(--text-primary)] inline-flex items-center justify-center gap-2 transition-colors"
+                      >
+                        <Download className="w-3.5 h-3.5" />
+                        Download WAV
+                      </a>
+                    </div>
                   </div>
                 ) : (
                   <div className="rounded-xl border border-dashed border-[var(--border-default)] bg-[var(--bg-elevated)]/40 py-14 px-6 text-center space-y-2">
@@ -1046,6 +1320,7 @@ export default function VoiceStudioPage() {
             canGenerate={canGenerate}
             isAdmin={isAdmin}
             adminOnly={Boolean(voiceStatus?.adminOnly)}
+            onSendToClone={handleSendToClone}
           />
         )}
         {activeTab === "dialogue" && (
@@ -1066,15 +1341,34 @@ export default function VoiceStudioPage() {
         {/* PRIVATE LIBRARY TAB */}
         {activeTab === "library" && (
           <div className="pb-10 space-y-4">
-            <div className="flex items-center justify-between">
-              <p className="text-xs text-[var(--text-secondary)]">
-                Private audio clips stored strictly under your account in Aster&apos;s private bucket.
-              </p>
+            <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+              <div className="flex flex-wrap items-center gap-1.5">
+                {LIBRARY_FILTERS.map((f) => {
+                  const active = libraryFilter === f.id;
+                  return (
+                    <button
+                      key={f.id}
+                      type="button"
+                      onClick={() => setLibraryFilter(f.id)}
+                      className={cn(
+                        "px-3 py-1 rounded-full text-xs font-medium border transition-colors",
+                        active
+                          ? "bg-[var(--accent)]/12 text-[var(--accent)] border-[var(--accent)]/35"
+                          : "bg-[var(--bg-surface)] text-[var(--text-secondary)] border-[var(--border-subtle)] hover:bg-[var(--bg-hover)] hover:text-[var(--text-primary)]"
+                      )}
+                    >
+                      {f.label}
+                    </button>
+                  );
+                })}
+              </div>
               <button
                 type="button"
                 onClick={loadLibrary}
-                className="text-xs font-medium text-[var(--accent)] hover:underline"
+                disabled={libraryLoading}
+                className="inline-flex items-center gap-1.5 text-xs font-medium text-[var(--accent)] hover:underline disabled:opacity-50 self-start sm:self-auto"
               >
+                <RefreshCw className={cn("w-3.5 h-3.5", libraryLoading && "animate-spin")} />
                 Refresh
               </button>
             </div>
@@ -1084,33 +1378,66 @@ export default function VoiceStudioPage() {
                 <AsterLoadingSpinner size={18} />
                 Loading your private voice clips...
               </div>
-            ) : libraryItems.length === 0 ? (
+            ) : filteredLibraryItems.length === 0 ? (
               <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-12 text-center space-y-2">
                 <LibraryIcon className="w-7 h-7 text-[var(--text-muted)] mx-auto" />
-                <p className="text-sm font-medium text-[var(--text-primary)]">No saved voice clips yet</p>
+                <p className="text-sm font-medium text-[var(--text-primary)]">
+                  {libraryItems.length === 0
+                    ? "No saved voice clips yet"
+                    : `No ${libraryFilter} clips found`}
+                </p>
                 <p className="text-xs text-[var(--text-muted)]">
-                  Enable &ldquo;Save output to my private Library&rdquo; in Clone or Design to keep clips here.
+                  {libraryItems.length === 0
+                    ? 'Enable "Save output to my private Library" in any studio tab to keep clips here.'
+                    : "Try switching the filter pill above or generate a new clip."}
                 </p>
               </div>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {libraryItems.map((item) => {
+                {filteredLibraryItems.map((item) => {
                   const meta = (item.metadata || {}) as Record<string, unknown>;
+                  const modeLabel = normalizeLibraryMode(meta.mode);
                   return (
                     <div
                       key={item.id}
                       className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 space-y-3"
                     >
                       <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <p className="text-xs font-medium text-[var(--text-primary)] truncate">
-                            {item.originalName || item.name}
-                          </p>
-                          <p className="text-[11px] text-[var(--text-muted)] mt-0.5">
-                            {String(meta.mode || "voice")} · AI-generated · {formatRelativeDate(item.createdAt)}
+                        <div className="min-w-0 space-y-1">
+                          <div className="flex items-center gap-2">
+                            <p className="text-xs font-medium text-[var(--text-primary)] truncate">
+                              {item.originalName || item.name}
+                            </p>
+                            <span className="shrink-0 px-1.5 py-0.5 rounded-md text-[10px] font-medium capitalize bg-[var(--accent)]/10 text-[var(--accent)] border border-[var(--accent)]/20">
+                              {modeLabel}
+                            </span>
+                          </div>
+                          <p className="text-[11px] text-[var(--text-muted)]">
+                            AI-generated · {formatFileSize(item.size)} · {formatRelativeDate(item.createdAt)}
                           </p>
                         </div>
                         <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            disabled={sendingLibraryId === item.id}
+                            onClick={async () => {
+                              setSendingLibraryId(item.id);
+                              try {
+                                await handleSendToClone(item.url, item.originalName || item.name);
+                              } finally {
+                                setSendingLibraryId(null);
+                              }
+                            }}
+                            className="h-7 px-2 rounded-lg bg-[var(--accent)]/10 hover:bg-[var(--accent)]/20 border border-[var(--accent)]/25 text-[10px] font-medium text-[var(--accent)] inline-flex items-center gap-1 transition-colors disabled:opacity-50"
+                            title="Use in Clone"
+                          >
+                            {sendingLibraryId === item.id ? (
+                              <Loader2 className="w-3 h-3 animate-spin" />
+                            ) : (
+                              <Mic className="w-3 h-3" />
+                            )}
+                            Use in Clone
+                          </button>
                           <a
                             href={item.url}
                             download={item.originalName || item.name}
@@ -1134,7 +1461,11 @@ export default function VoiceStudioPage() {
                           &ldquo;{meta.textPreview}&rdquo;
                         </p>
                       )}
-                      <audio controls src={item.url} className="w-full h-9" />
+                      <AudioWaveformPlayer
+                        src={item.url}
+                        downloadName={item.originalName || item.name}
+                        compact
+                      />
                     </div>
                   );
                 })}

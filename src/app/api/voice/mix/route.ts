@@ -5,7 +5,9 @@ import { checkRateLimit, rateLimitResponse } from "@/lib/rate-limit";
 import { saveUploadedFile } from "@/lib/storage";
 import { getVoiceEngineOrigin, getVoiceEngineSettings } from "@/lib/voice/config";
 import {
+  normalizeAudioMime,
   redactVoiceSecrets,
+  VOICE_ALLOWED_AUDIO_EXTS,
   VOICE_MAX_REF_UPLOAD_BYTES,
   VoiceEngineError,
   VoiceGradioSession,
@@ -14,6 +16,17 @@ import {
 
 export const runtime = "nodejs";
 export const maxDuration = 300;
+
+function isAllowedAudioFile(file: File): boolean {
+  const lowerName = (file.name || "").toLowerCase();
+  const hasAllowedExt = Array.from(VOICE_ALLOWED_AUDIO_EXTS).some((ext) => lowerName.endsWith(ext));
+  const hasAllowedMime = !file.type || file.type.startsWith("audio/") || file.type === "video/webm";
+  return hasAllowedExt && hasAllowedMime;
+}
+
+function statusHeader(status: string): string {
+  return encodeURIComponent(redactVoiceSecrets(status || "ok").slice(0, 180));
+}
 
 export async function POST(req: NextRequest) {
   const auth = await requireUser();
@@ -72,7 +85,13 @@ export async function POST(req: NextRequest) {
     ) {
       return NextResponse.json(
         { error: "Each reference clip must be between 1 byte and 15 MB." },
-        { status: 400 }
+        { status: 400, headers: { "X-Aster-Voice-Status": "error" } }
+      );
+    }
+    if (!isAllowedAudioFile(voiceA) || !isAllowedAudioFile(voiceB)) {
+      return NextResponse.json(
+        { error: "Unsupported audio format. Please use WAV, MP3, M4A, OGG, FLAC, or WebM." },
+        { status: 400, headers: { "X-Aster-Voice-Status": "error" } }
       );
     }
 
@@ -100,12 +119,12 @@ export async function POST(req: NextRequest) {
         voiceA: {
           buffer: Buffer.from(await voiceA.arrayBuffer()),
           fileName: voiceA.name || "voice-a.wav",
-          mimeType: voiceA.type || "audio/wav",
+          mimeType: normalizeAudioMime(voiceA.name || "voice-a.wav", voiceA.type),
         },
         voiceB: {
           buffer: Buffer.from(await voiceB.arrayBuffer()),
           fileName: voiceB.name || "voice-b.wav",
-          mimeType: voiceB.type || "audio/wav",
+          mimeType: normalizeAudioMime(voiceB.name || "voice-b.wav", voiceB.type),
         },
         model,
         blend,
@@ -173,7 +192,13 @@ export async function POST(req: NextRequest) {
             createdAt: storedFile.createdAt.toISOString(),
           },
         },
-        { status: 201 }
+        {
+          status: 201,
+          headers: {
+            "X-Aster-Generated": "ai-voice",
+            "X-Aster-Voice-Status": statusHeader(result.status),
+          },
+        }
       );
     }
 
@@ -184,15 +209,24 @@ export async function POST(req: NextRequest) {
         "Content-Disposition": `inline; filename="aster-mix-${Date.now()}.wav"`,
         "Cache-Control": "no-store",
         "X-Aster-Generated": "ai-voice",
-        "X-Aster-Voice-Status": encodeURIComponent((result.status || "").slice(0, 180)),
+        "X-Aster-Voice-Status": statusHeader(result.status),
       },
     });
   } catch (err) {
     if (err instanceof VoiceEngineError) {
-      return NextResponse.json({ error: err.message, code: err.code }, { status: err.statusCode });
+      return NextResponse.json(
+        { error: err.message, code: err.code },
+        {
+          status: err.statusCode,
+          headers: { "X-Aster-Voice-Status": statusHeader(err.code) },
+        }
+      );
     }
     const message = redactVoiceSecrets(err instanceof Error ? err.message : "Voice mix failed.");
     console.error("[voice/mix] error:", message);
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json(
+      { error: message },
+      { status: 500, headers: { "X-Aster-Voice-Status": "error" } }
+    );
   }
 }

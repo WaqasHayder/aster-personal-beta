@@ -8,6 +8,43 @@ export const VOICE_MAX_OUTPUT_AUDIO_BYTES = 60 * 1024 * 1024; // 60 MB (scenes /
 export const VOICE_HEALTH_TIMEOUT_MS = 10_000;
 export const VOICE_UPLOAD_TIMEOUT_MS = 30_000;
 export const VOICE_SYNTH_TIMEOUT_MS = 260_000;
+export const VOICE_CONFIG_CACHE_TTL_MS = 5 * 60_000; // 5 minutes
+export const VOICE_CAPABILITIES_CACHE_TTL_MS = 60_000; // 1 minute
+
+export const VOICE_ALLOWED_AUDIO_EXTS = new Set([
+  ".wav",
+  ".mp3",
+  ".m4a",
+  ".ogg",
+  ".webm",
+  ".flac",
+]);
+
+const EXT_TO_MIME: Record<string, string> = {
+  ".wav": "audio/wav",
+  ".mp3": "audio/mpeg",
+  ".m4a": "audio/mp4",
+  ".ogg": "audio/ogg",
+  ".webm": "audio/webm",
+  ".flac": "audio/flac",
+  ".zip": "application/zip",
+  ".srt": "text/plain; charset=utf-8",
+};
+
+export function normalizeAudioMime(fileName: string, mimeType?: string): string {
+  const lower = (fileName || "").toLowerCase();
+  const cleanMime = (mimeType || "").split(";")[0].trim().toLowerCase();
+  if (cleanMime === "video/webm") return "audio/webm";
+  if (cleanMime && cleanMime !== "application/octet-stream") {
+    if (cleanMime === "audio/x-wav" || cleanMime === "audio/wave") return "audio/wav";
+    if (cleanMime === "audio/x-m4a") return "audio/mp4";
+    if (cleanMime.startsWith("audio/")) return cleanMime;
+  }
+  for (const [ext, mime] of Object.entries(EXT_TO_MIME)) {
+    if (lower.endsWith(ext)) return mime;
+  }
+  return "audio/wav";
+}
 
 export const VOICE_ENDPOINT_MAP = {
   prepareReference: "/prepare_reference",
@@ -38,6 +75,7 @@ export class VoiceEngineError extends Error {
     | "OFFLINE"
     | "EXPIRED"
     | "TIMEOUT"
+    | "ABORTED"
     | "REDIRECT_BLOCKED"
     | "UPSTREAM_ERROR"
     | "OUTPUT_TOO_LARGE"
@@ -180,25 +218,32 @@ export function maskVoiceOrigin(origin: string | null): string | null {
 
 function createTimeoutController(ms: number, parent?: AbortSignal): {
   signal: AbortSignal;
+  isParentAborted: () => boolean;
   cleanup: () => void;
 } {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(new Error("timeout")), ms);
-  const onParentAbort = () => controller.abort(parent?.reason);
+  const onParentAbort = () => controller.abort(parent?.reason ?? new Error("aborted"));
   if (parent) {
     if (parent.aborted) {
-      controller.abort(parent.reason);
+      controller.abort(parent.reason ?? new Error("aborted"));
     } else {
       parent.addEventListener("abort", onParentAbort, { once: true });
     }
   }
   return {
     signal: controller.signal,
+    isParentAborted: () => Boolean(parent?.aborted),
     cleanup: () => {
       clearTimeout(timer);
       if (parent) parent.removeEventListener("abort", onParentAbort);
     },
   };
+}
+
+function isAbortLikeError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  return err.name === "AbortError" || err.name === "TimeoutError";
 }
 
 function assertNoRedirect(res: Response): void {
@@ -235,11 +280,123 @@ function normSeed(seed?: number): number {
   return Number.isFinite(seed) ? Math.trunc(seed!) : -1;
 }
 
+function isFileLikeOutput(val: unknown): boolean {
+  if (!val) return false;
+  if (typeof val === "object") {
+    const rec = val as Record<string, unknown>;
+    return (
+      (typeof rec.path === "string" && rec.path.length > 0) ||
+      (typeof rec.url === "string" && rec.url.length > 0)
+    );
+  }
+  if (typeof val === "string") {
+    return /^(\/|https?:\/\/|.*gradio_api\/file=)/.test(val) && /\.(wav|mp3|ogg|m4a|webm|flac|zip|srt)(\?|$)/i.test(val);
+  }
+  return false;
+}
+
+function getOutputExt(val: unknown): string {
+  const str =
+    typeof val === "string"
+      ? val
+      : val && typeof val === "object"
+        ? String((val as GradioFileRef).orig_name || (val as GradioFileRef).path || (val as GradioFileRef).url || "")
+        : "";
+  const match = str.toLowerCase().match(/(\.[a-z0-9]+)(?:\?.*)?$/);
+  return match ? match[1] : "";
+}
+
+function isAudioLikeOutput(val: unknown): boolean {
+  if (!isFileLikeOutput(val)) return false;
+  const ext = getOutputExt(val);
+  if (ext && VOICE_ALLOWED_AUDIO_EXTS.has(ext)) return true;
+  if (val && typeof val === "object") {
+    const mime = String((val as GradioFileRef).mime_type || "").toLowerCase();
+    if (mime.startsWith("audio/")) return true;
+  }
+  return !ext || ext !== ".zip";
+}
+
+function isZipLikeOutput(val: unknown): boolean {
+  if (!isFileLikeOutput(val)) return false;
+  const ext = getOutputExt(val);
+  if (ext === ".zip") return true;
+  if (val && typeof val === "object") {
+    const mime = String((val as GradioFileRef).mime_type || "").toLowerCase();
+    if (mime.includes("zip")) return true;
+  }
+  return false;
+}
+
+function findFileOutput(
+  outputs: unknown[],
+  preferredIndex: number,
+  matcher: (val: unknown) => boolean = isFileLikeOutput
+): unknown {
+  if (preferredIndex >= 0 && preferredIndex < outputs.length && matcher(outputs[preferredIndex])) {
+    return outputs[preferredIndex];
+  }
+  for (let i = 0; i < outputs.length; i += 1) {
+    if (i === preferredIndex) continue;
+    if (matcher(outputs[i])) return outputs[i];
+  }
+  // Fallback: any file-like output
+  for (let i = 0; i < outputs.length; i += 1) {
+    if (isFileLikeOutput(outputs[i])) return outputs[i];
+  }
+  return outputs[preferredIndex];
+}
+
+interface CachedCapabilities {
+  capabilities: VoiceCapabilities;
+  latencyMs: number;
+  expiresAt: number;
+}
+
+const capabilitiesCache = new Map<string, CachedCapabilities>();
+const configMapCache = new Map<string, { configMap: GradioConfigMap; expiresAt: number }>();
+
+export function invalidateVoiceConfigCache(rawOrigin?: string): void {
+  if (!rawOrigin) {
+    configMapCache.clear();
+    return;
+  }
+  try {
+    configMapCache.delete(validateVoiceOrigin(rawOrigin));
+  } catch {
+    configMapCache.delete(rawOrigin.trim());
+  }
+}
+
+export function invalidateVoiceCapabilitiesCache(rawOrigin?: string): void {
+  if (!rawOrigin) {
+    capabilitiesCache.clear();
+    return;
+  }
+  try {
+    capabilitiesCache.delete(validateVoiceOrigin(rawOrigin));
+  } catch {
+    capabilitiesCache.delete(rawOrigin.trim());
+  }
+}
+
 export async function discoverVoiceCapabilities(
   rawOrigin: string,
-  fetchImpl: typeof fetch = fetch
-): Promise<{ capabilities: VoiceCapabilities; latencyMs: number }> {
+  fetchImpl: typeof fetch = fetch,
+  options?: { forceRefresh?: boolean }
+): Promise<{ capabilities: VoiceCapabilities; latencyMs: number; cached?: boolean }> {
   const origin = validateVoiceOrigin(rawOrigin);
+  if (!options?.forceRefresh && fetchImpl === fetch) {
+    const cached = capabilitiesCache.get(origin);
+    if (cached && Date.now() < cached.expiresAt) {
+      return {
+        capabilities: cached.capabilities,
+        latencyMs: cached.latencyMs,
+        cached: true,
+      };
+    }
+  }
+
   const start = Date.now();
   const { signal, cleanup } = createTimeoutController(VOICE_HEALTH_TIMEOUT_MS);
 
@@ -253,6 +410,8 @@ export async function discoverVoiceCapabilities(
     assertNoRedirect(res);
 
     if (res.status === 404 || res.status === 410) {
+      capabilitiesCache.delete(origin);
+      invalidateVoiceConfigCache(origin);
       throw new VoiceEngineError(
         `Voice Engine link appears expired or unavailable (HTTP ${res.status}).`,
         "EXPIRED",
@@ -296,11 +455,19 @@ export async function discoverVoiceCapabilities(
       ],
     };
 
-    return { capabilities, latencyMs: Date.now() - start };
+    const latencyMs = Date.now() - start;
+    if (fetchImpl === fetch) {
+      capabilitiesCache.set(origin, {
+        capabilities,
+        latencyMs,
+        expiresAt: Date.now() + VOICE_CAPABILITIES_CACHE_TTL_MS,
+      });
+    }
+    return { capabilities, latencyMs, cached: false };
   } catch (err) {
     if (err instanceof VoiceEngineError) throw err;
     const msg = err instanceof Error ? err.message : String(err);
-    if (err instanceof Error && err.name === "AbortError") {
+    if (isAbortLikeError(err)) {
       throw new VoiceEngineError("Voice Engine connection timed out.", "TIMEOUT", 504);
     }
     throw new VoiceEngineError(
@@ -335,22 +502,40 @@ interface GradioConfigMap {
 }
 
 function parseErrorPayload(raw: unknown): string {
-  if (typeof raw === "string") return redactVoiceSecrets(raw);
+  const clean = (s: string) => {
+    const redacted = redactVoiceSecrets(s.replace(/\s+/g, " ").trim());
+    // Strip overly verbose Python tracebacks down to the last meaningful line
+    const truncated = redacted.length > 260 ? `${redacted.slice(0, 257)}…` : redacted;
+    return truncated || "Voice Engine returned an error.";
+  };
+
+  if (typeof raw === "string") return clean(raw);
   if (raw && typeof raw === "object") {
     const rec = raw as Record<string, unknown>;
-    if (typeof rec.error === "string" && rec.error.trim()) {
-      return redactVoiceSecrets(rec.error.trim());
+    for (const key of ["error", "message", "title", "detail"]) {
+      const val = rec[key];
+      if (typeof val === "string" && val.trim()) {
+        return clean(val);
+      }
     }
-    if (typeof rec.message === "string" && rec.message.trim()) {
-      return redactVoiceSecrets(rec.message.trim());
+    if (rec.output && typeof rec.output === "object") {
+      const nested = parseErrorPayload(rec.output);
+      if (nested !== "Voice Engine returned an error.") return nested;
     }
     try {
-      return redactVoiceSecrets(JSON.stringify(raw));
+      return clean(JSON.stringify(raw));
     } catch {
       return "Voice Engine returned an error.";
     }
   }
   return "Voice Engine returned an error.";
+}
+
+export interface VoiceQueueProgress {
+  msg: "estimation" | "process_starts" | "process_generating";
+  rank?: number;
+  queueSize?: number;
+  rankEta?: number | null;
 }
 
 export class VoiceGradioSession {
@@ -367,6 +552,12 @@ export class VoiceGradioSession {
 
   private async loadConfigMap(signal?: AbortSignal): Promise<GradioConfigMap> {
     if (this.configMap) return this.configMap;
+    const cached = configMapCache.get(this.origin);
+    if (cached && Date.now() < cached.expiresAt) {
+      this.configMap = cached.configMap;
+      return cached.configMap;
+    }
+
     const t = createTimeoutController(VOICE_HEALTH_TIMEOUT_MS, signal);
     try {
       const res = await this.fetchImpl(`${this.origin}/config`, {
@@ -377,6 +568,8 @@ export class VoiceGradioSession {
       });
       assertNoRedirect(res);
       if (res.status === 404 || res.status === 410) {
+        this.configMap = null;
+        configMapCache.delete(this.origin);
         throw new VoiceEngineError(
           "Voice Engine link expired or unavailable.",
           "EXPIRED",
@@ -409,11 +602,19 @@ export class VoiceGradioSession {
         }
       }
 
-      this.configMap = { byApi, byOutputState };
-      return this.configMap;
+      const map: GradioConfigMap = { byApi, byOutputState };
+      this.configMap = map;
+      configMapCache.set(this.origin, {
+        configMap: map,
+        expiresAt: Date.now() + VOICE_CONFIG_CACHE_TTL_MS,
+      });
+      return map;
     } catch (err) {
       if (err instanceof VoiceEngineError) throw err;
-      if (err instanceof Error && err.name === "AbortError") {
+      if (t.isParentAborted()) {
+        throw new VoiceEngineError("Voice Engine request was cancelled.", "ABORTED", 499);
+      }
+      if (isAbortLikeError(err)) {
         throw new VoiceEngineError("Voice Engine config timed out.", "TIMEOUT", 504);
       }
       throw new VoiceEngineError(
@@ -477,8 +678,9 @@ export class VoiceGradioSession {
     const uploadId = randomUUID().replace(/-/g, "").slice(0, 12);
     const formData = new FormData();
     const safeName = fileName.replace(/[^a-zA-Z0-9._-]/g, "_") || "reference.wav";
+    const normalizedMime = normalizeAudioMime(safeName, mimeType);
     const blob = new Blob([new Uint8Array(buffer)], {
-      type: mimeType || "audio/wav",
+      type: normalizedMime,
     });
     formData.append("files", blob, safeName);
 
@@ -495,6 +697,8 @@ export class VoiceGradioSession {
       );
       assertNoRedirect(res);
       if (res.status === 404 || res.status === 410) {
+        this.configMap = null;
+        configMapCache.delete(this.origin);
         throw new VoiceEngineError(
           "Voice Engine upload endpoint expired or unavailable.",
           "EXPIRED",
@@ -520,13 +724,16 @@ export class VoiceGradioSession {
       return {
         path: remotePath,
         orig_name: safeName,
-        mime_type: mimeType || "audio/wav",
+        mime_type: normalizedMime,
         size: buffer.length,
         meta: { _type: "gradio.FileData" },
       };
     } catch (err) {
       if (err instanceof VoiceEngineError) throw err;
-      if (err instanceof Error && err.name === "AbortError") {
+      if (t.isParentAborted()) {
+        throw new VoiceEngineError("Audio upload was cancelled.", "ABORTED", 499);
+      }
+      if (isAbortLikeError(err)) {
         throw new VoiceEngineError("Audio upload timed out.", "TIMEOUT", 504);
       }
       throw new VoiceEngineError(
@@ -546,11 +753,94 @@ export class VoiceGradioSession {
   async queueCall(
     fnIndex: number,
     data: unknown[],
-    options?: { timeoutMs?: number; signal?: AbortSignal; label?: string }
+    options?: {
+      timeoutMs?: number;
+      signal?: AbortSignal;
+      label?: string;
+      onProgress?: (event: VoiceQueueProgress) => void;
+    }
   ): Promise<unknown[]> {
     const timeoutMs = options?.timeoutMs ?? VOICE_SYNTH_TIMEOUT_MS;
     const label = options?.label || `fn_${fnIndex}`;
     const t = createTimeoutController(timeoutMs, options?.signal);
+
+    if (t.isParentAborted()) {
+      t.cleanup();
+      throw new VoiceEngineError(`Voice Engine request for ${label} was cancelled.`, "ABORTED", 499);
+    }
+
+    let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+    const processChunk = (
+      chunk: string
+    ): { done: false } | { done: true; data: unknown[] } => {
+      const dataLines = chunk
+        .split(/\r?\n/)
+        .filter((line) => line.startsWith("data:"))
+        .map((line) => line.slice(5).trim());
+      if (dataLines.length === 0) return { done: false };
+
+      let msg: {
+        msg?: string;
+        success?: boolean;
+        rank?: number;
+        queue_size?: number;
+        rank_eta?: number | null;
+        message?: string;
+        output?: { data?: unknown[]; error?: unknown; message?: string };
+      };
+      try {
+        msg = JSON.parse(dataLines.join("\n"));
+      } catch {
+        return { done: false };
+      }
+
+      switch (msg.msg) {
+        case "estimation":
+        case "process_starts":
+        case "process_generating": {
+          options?.onProgress?.({
+            msg: msg.msg,
+            rank: typeof msg.rank === "number" ? msg.rank : undefined,
+            queueSize: typeof msg.queue_size === "number" ? msg.queue_size : undefined,
+            rankEta: typeof msg.rank_eta === "number" ? msg.rank_eta : null,
+          });
+          return { done: false };
+        }
+        case "process_completed": {
+          if (!msg.success) {
+            throw new VoiceEngineError(
+              parseErrorPayload(msg.output || msg),
+              "UPSTREAM_ERROR",
+              422
+            );
+          }
+          if (!Array.isArray(msg.output?.data)) {
+            throw new VoiceEngineError(
+              `Voice Engine returned unexpected output for ${label}.`,
+              "INVALID_OUTPUT",
+              502
+            );
+          }
+          return { done: true, data: msg.output.data };
+        }
+        case "queue_full": {
+          throw new VoiceEngineError(
+            "Voice Engine queue is full. Please try again in a moment.",
+            "UPSTREAM_ERROR",
+            503
+          );
+        }
+        case "unexpected_error": {
+          throw new VoiceEngineError(
+            parseErrorPayload(msg.output || msg),
+            "UPSTREAM_ERROR",
+            502
+          );
+        }
+        default:
+          return { done: false };
+      }
+    };
 
     try {
       const joinRes = await this.fetchImpl(`${this.origin}/gradio_api/queue/join`, {
@@ -567,6 +857,9 @@ export class VoiceGradioSession {
       assertNoRedirect(joinRes);
 
       if (joinRes.status === 404 || joinRes.status === 410) {
+        this.configMap = null;
+        configMapCache.delete(this.origin);
+        capabilitiesCache.delete(this.origin);
         throw new VoiceEngineError(
           "Voice Engine queue endpoint expired or unavailable.",
           "EXPIRED",
@@ -591,6 +884,15 @@ export class VoiceGradioSession {
         }
       );
       assertNoRedirect(dataRes);
+      if (dataRes.status === 404 || dataRes.status === 410) {
+        this.configMap = null;
+        configMapCache.delete(this.origin);
+        throw new VoiceEngineError(
+          "Voice Engine stream endpoint expired or unavailable.",
+          "EXPIRED",
+          503
+        );
+      }
       if (!dataRes.ok || !dataRes.body) {
         throw new VoiceEngineError(
           `Voice Engine stream failed for ${label} (HTTP ${dataRes.status}).`,
@@ -599,11 +901,15 @@ export class VoiceGradioSession {
         );
       }
 
-      const reader = dataRes.body.getReader();
+      reader = dataRes.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
 
       while (true) {
+        if (t.isParentAborted()) {
+          await reader.cancel().catch(() => undefined);
+          throw new VoiceEngineError(`Voice Engine request for ${label} was cancelled.`, "ABORTED", 499);
+        }
         const { done, value } = await reader.read();
         if (done) break;
         buffer += decoder.decode(value, { stream: true });
@@ -611,55 +917,19 @@ export class VoiceGradioSession {
         buffer = chunks.pop() || "";
 
         for (const chunk of chunks) {
-          const dataLine = chunk
-            .split(/\r?\n/)
-            .find((line) => line.startsWith("data:"));
-          if (!dataLine) continue;
-
-          let msg: { msg?: string; success?: boolean; output?: { data?: unknown[]; error?: unknown } };
-          try {
-            msg = JSON.parse(dataLine.slice(5).trim());
-          } catch {
-            continue;
-          }
-
-          if (msg.msg === "process_completed") {
+          const outcome = processChunk(chunk);
+          if (outcome.done) {
             await reader.cancel().catch(() => undefined);
-            if (!msg.success) {
-              throw new VoiceEngineError(
-                parseErrorPayload(msg.output),
-                "UPSTREAM_ERROR",
-                422
-              );
-            }
-            if (!Array.isArray(msg.output?.data)) {
-              throw new VoiceEngineError(
-                `Voice Engine returned unexpected output for ${label}.`,
-                "INVALID_OUTPUT",
-                502
-              );
-            }
-            return msg.output.data;
-          }
-
-          if (msg.msg === "queue_full") {
-            await reader.cancel().catch(() => undefined);
-            throw new VoiceEngineError(
-              "Voice Engine queue is full. Please try again in a moment.",
-              "UPSTREAM_ERROR",
-              503
-            );
-          }
-
-          if (msg.msg === "unexpected_error") {
-            await reader.cancel().catch(() => undefined);
-            throw new VoiceEngineError(
-              parseErrorPayload(msg.output || msg),
-              "UPSTREAM_ERROR",
-              502
-            );
+            return outcome.data;
           }
         }
+      }
+
+      // Flush any trailing SSE event without terminating blank line
+      const tail = (buffer + decoder.decode()).trim();
+      if (tail) {
+        const outcome = processChunk(tail);
+        if (outcome.done) return outcome.data;
       }
 
       throw new VoiceEngineError(
@@ -668,8 +938,18 @@ export class VoiceGradioSession {
         502
       );
     } catch (err) {
+      if (reader) {
+        await reader.cancel().catch(() => undefined);
+      }
       if (err instanceof VoiceEngineError) throw err;
-      if (err instanceof Error && err.name === "AbortError") {
+      if (t.isParentAborted()) {
+        throw new VoiceEngineError(
+          `Voice Engine request for ${label} was cancelled.`,
+          "ABORTED",
+          499
+        );
+      }
+      if (isAbortLikeError(err)) {
         throw new VoiceEngineError(
           `Voice Engine timed out waiting for ${label}.`,
           "TIMEOUT",
@@ -768,14 +1048,11 @@ export class VoiceGradioSession {
       }
 
       const ct = (res.headers.get("content-type") || "").split(";")[0].trim().toLowerCase();
+      const extMatch = origName.toLowerCase().match(/(\.[a-z0-9]+)$/);
       const mimeType =
         ct && ct !== "application/octet-stream"
           ? ct
-          : origName.endsWith(".zip")
-            ? "application/zip"
-            : origName.endsWith(".mp3")
-              ? "audio/mpeg"
-              : mimeHint;
+          : (extMatch && EXT_TO_MIME[extMatch[1]]) || mimeHint;
       return {
         buffer: Buffer.from(arrayBuffer),
         mimeType,
@@ -783,7 +1060,10 @@ export class VoiceGradioSession {
       };
     } catch (err) {
       if (err instanceof VoiceEngineError) throw err;
-      if (err instanceof Error && err.name === "AbortError") {
+      if (t.isParentAborted()) {
+        throw new VoiceEngineError("Output download was cancelled.", "ABORTED", 499);
+      }
+      if (isAbortLikeError(err)) {
         throw new VoiceEngineError("Output download timed out.", "TIMEOUT", 504);
       }
       throw new VoiceEngineError(
@@ -879,7 +1159,8 @@ export class VoiceGradioSession {
       { timeoutMs: VOICE_SYNTH_TIMEOUT_MS, signal, label: "/synthesise" }
     );
 
-    const audio = await this.downloadOutputFile(synthOut[0], "aster-clone.wav", "audio/wav", signal);
+    const target = findFileOutput(synthOut, 0, isAudioLikeOutput);
+    const audio = await this.downloadOutputFile(target, "aster-clone.wav", "audio/wav", signal);
     return { audio, status: extractStatusFromOutputs(synthOut), refText };
   }
 
@@ -907,7 +1188,8 @@ export class VoiceGradioSession {
       { timeoutMs: VOICE_SYNTH_TIMEOUT_MS, signal, label: "/design_voice" }
     );
 
-    const audio = await this.downloadOutputFile(out[0], "aster-design.wav", "audio/wav", signal);
+    const target = findFileOutput(out, 0, isAudioLikeOutput);
+    const audio = await this.downloadOutputFile(target, "aster-design.wav", "audio/wav", signal);
     return { audio, status: extractStatusFromOutputs(out) };
   }
 
@@ -958,7 +1240,8 @@ export class VoiceGradioSession {
       { timeoutMs: VOICE_SYNTH_TIMEOUT_MS, signal, label: "/mix_voice" }
     );
 
-    const audio = await this.downloadOutputFile(out[0], "aster-mix.wav", "audio/wav", signal);
+    const target = findFileOutput(out, 0, isAudioLikeOutput);
+    const audio = await this.downloadOutputFile(target, "aster-mix.wav", "audio/wav", signal);
     return { audio, status: extractStatusFromOutputs(out) };
   }
 
@@ -1038,9 +1321,11 @@ export class VoiceGradioSession {
     );
 
     // OUT: [markdown, audio, download_file, state]
-    const status = stripMarkdownNoise(out[0]);
+    const status = stripMarkdownNoise(out[0]) || extractStatusFromOutputs(out);
     const wantZip = params.fmt.startsWith("ZIP");
-    const targetFile = wantZip ? out[2] || out[1] : out[1] || out[2];
+    const targetFile = wantZip
+      ? findFileOutput(out, 2, isZipLikeOutput)
+      : findFileOutput(out, 1, isAudioLikeOutput);
     const output = await this.downloadOutputFile(
       targetFile,
       wantZip ? "aster-dialogue.zip" : "aster-dialogue.wav",
@@ -1112,7 +1397,8 @@ export class VoiceGradioSession {
 
     // Step through remaining chunks safely (capped at 12 iterations)
     for (let step = 0; step < 12; step += 1) {
-      if (out[1]) break;
+      const candidate = findFileOutput(out, 1, isAudioLikeOutput);
+      if (isFileLikeOutput(candidate)) break;
       out = await this.queueCall(stepFn.id, [null, null, null], {
         timeoutMs: 90_000,
         signal,
@@ -1120,8 +1406,9 @@ export class VoiceGradioSession {
       });
     }
 
-    const status = stripMarkdownNoise(out[0]);
-    const audio = await this.downloadOutputFile(out[1], "aster-chapter.wav", "audio/wav", signal);
+    const status = stripMarkdownNoise(out[0]) || extractStatusFromOutputs(out);
+    const target = findFileOutput(out, 1, isAudioLikeOutput);
+    const audio = await this.downloadOutputFile(target, "aster-chapter.wav", "audio/wav", signal);
     return { audio, status };
   }
 }

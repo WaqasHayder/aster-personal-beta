@@ -3,7 +3,9 @@ import { requireUser } from "@/lib/auth";
 import { checkRateLimit, rateLimitResponse } from "@/lib/rate-limit";
 import { getVoiceEngineOrigin, getVoiceEngineSettings } from "@/lib/voice/config";
 import {
+  normalizeAudioMime,
   redactVoiceSecrets,
+  VOICE_ALLOWED_AUDIO_EXTS,
   VOICE_MAX_REF_UPLOAD_BYTES,
   VoiceEngineError,
   VoiceGradioSession,
@@ -12,13 +14,15 @@ import {
 export const runtime = "nodejs";
 export const maxDuration = 120;
 
-const ALLOWED_AUDIO_EXTS = new Set([".wav", ".mp3", ".m4a", ".ogg", ".webm", ".flac"]);
-
 function isAllowedAudioFile(file: File): boolean {
   const lowerName = (file.name || "").toLowerCase();
-  const hasAllowedExt = Array.from(ALLOWED_AUDIO_EXTS).some((ext) => lowerName.endsWith(ext));
+  const hasAllowedExt = Array.from(VOICE_ALLOWED_AUDIO_EXTS).some((ext) => lowerName.endsWith(ext));
   const hasAllowedMime = !file.type || file.type.startsWith("audio/") || file.type === "video/webm";
   return hasAllowedExt && hasAllowedMime;
+}
+
+function statusHeader(status: string): string {
+  return encodeURIComponent(redactVoiceSecrets(status || "ok").slice(0, 180));
 }
 
 export async function POST(req: NextRequest) {
@@ -85,27 +89,37 @@ export async function POST(req: NextRequest) {
     }
 
     const buffer = Buffer.from(await audio.arrayBuffer());
+    const fileName = audio.name || "reference.wav";
     const session = new VoiceGradioSession(origin);
     const result = await session.prepareAndTranscribe(
       buffer,
-      audio.name || "reference.wav",
-      audio.type || "audio/wav",
+      fileName,
+      normalizeAudioMime(fileName, audio.type),
       req.signal
     );
 
-    return NextResponse.json({
-      transcript: result.transcript,
-      status: result.status,
-    });
+    return NextResponse.json(
+      {
+        transcript: result.transcript,
+        status: result.status,
+      },
+      { headers: { "X-Aster-Voice-Status": statusHeader(result.status) } }
+    );
   } catch (err) {
     if (err instanceof VoiceEngineError) {
       return NextResponse.json(
         { error: err.message, code: err.code },
-        { status: err.statusCode }
+        {
+          status: err.statusCode,
+          headers: { "X-Aster-Voice-Status": statusHeader(err.code) },
+        }
       );
     }
     const message = redactVoiceSecrets(err instanceof Error ? err.message : "Transcription failed.");
     console.error("[voice/transcribe] error:", message);
-    return NextResponse.json({ error: message }, { status: 500 });
+    return NextResponse.json(
+      { error: message },
+      { status: 500, headers: { "X-Aster-Voice-Status": "error" } }
+    );
   }
 }
