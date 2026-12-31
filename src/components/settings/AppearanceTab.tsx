@@ -5,7 +5,9 @@ import { Moon, Sun, Monitor, Check } from "lucide-react";
 import type { UserPreferenceDTO } from "@/types/aster";
 import {
   useTheme,
+  ASTER_PALETTES,
   type FontSizeMode,
+  type PaletteId,
   type ThemeMode,
 } from "@/components/providers/ThemeProvider";
 import { useToast } from "@/components/providers/ToastProvider";
@@ -20,14 +22,27 @@ export function AppearanceTab({
   preferences,
   onUpdatePreferences,
 }: AppearanceTabProps) {
-  const { theme, fontSize, reducedMotion, setTheme, setFontSize, setReducedMotion } =
-    useTheme();
+  const {
+    theme,
+    palette,
+    fontSize,
+    reducedMotion,
+    setTheme,
+    setPalette,
+    setFontSize,
+    setReducedMotion,
+  } = useTheme();
   const { toast } = useToast();
 
   const handleThemeChange = async (mode: ThemeMode) => {
     setTheme(mode);
     await onUpdatePreferences({ theme: mode });
     toast(`Theme set to ${mode}`, "success");
+  };
+
+  const handlePaletteChange = (id: PaletteId, label: string) => {
+    setPalette(id);
+    toast(`Color palette set to ${label}`, "success");
   };
 
   const handleFontSizeChange = async (size: FontSizeMode) => {
@@ -147,6 +162,64 @@ export function AppearanceTab({
                       <Check className="w-3 h-3" />
                     </span>
                   )}
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      </div>
+
+      {/* Color Palette */}
+      <div className="rounded-2xl bg-[var(--bg-surface)] border border-[var(--border-subtle)] p-4 sm:p-6 space-y-4">
+        <div>
+          <h2 className="text-sm font-medium text-[var(--text-primary)]">Color palette</h2>
+          <p className="text-xs text-[var(--text-secondary)] mt-0.5">
+            Personalize Aster&apos;s accent and subtle surface tint across dark and light modes.
+          </p>
+        </div>
+
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
+          {ASTER_PALETTES.map((item) => {
+            const selected = palette === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                aria-pressed={selected}
+                onClick={() => handlePaletteChange(item.id, item.label)}
+                className={cn(
+                  "rounded-xl border p-3.5 text-left transition-all flex flex-col gap-2.5",
+                  selected
+                    ? "border-[var(--accent)] ring-1 ring-[var(--accent)]/40 bg-[var(--bg-active)] shadow-[var(--shadow-subtle)]"
+                    : "border-[var(--border-subtle)] bg-[var(--bg-input)] hover:border-[var(--border-default)]"
+                )}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center -space-x-1.5">
+                    <span
+                      className="w-5 h-5 rounded-full border-2 border-[var(--bg-surface)] shadow-sm"
+                      style={{ backgroundColor: item.swatchDark }}
+                      title="Dark mode accent"
+                    />
+                    <span
+                      className="w-5 h-5 rounded-full border-2 border-[var(--bg-surface)] shadow-sm"
+                      style={{ backgroundColor: item.swatchLight }}
+                      title="Light mode accent"
+                    />
+                  </div>
+                  {selected && (
+                    <span className="w-5 h-5 rounded-full bg-[var(--accent)] text-[var(--accent-fg)] flex items-center justify-center shrink-0">
+                      <Check className="w-3 h-3" />
+                    </span>
+                  )}
+                </div>
+                <div className="min-w-0">
+                  <p className="text-xs font-medium text-[var(--text-primary)] truncate">
+                    {item.label}
+                  </p>
+                  <p className="text-[11px] text-[var(--text-secondary)] mt-0.5 line-clamp-1">
+                    {item.description}
+                  </p>
                 </div>
               </button>
             );

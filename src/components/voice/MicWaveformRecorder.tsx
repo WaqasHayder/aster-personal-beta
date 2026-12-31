@@ -150,7 +150,7 @@ export function MicWaveformRecorder({
     const observer = new MutationObserver(() => setThemeTick((t) => t + 1));
     observer.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["data-theme"],
+      attributeFilter: ["data-theme", "data-palette"],
     });
     return () => observer.disconnect();
   }, []);

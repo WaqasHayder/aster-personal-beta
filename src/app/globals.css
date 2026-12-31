@@ -82,6 +82,207 @@
   color-scheme: light;
 }
 
+/* ============================================================================
+   CURATED ASTER COLOR PALETTES (dark + light variants)
+   Default "emerald" uses the exact tokens above untouched.
+   ============================================================================ */
+
+/* Obsidian — Minimal Black & Silver */
+[data-palette="obsidian"] {
+  --bg-main: #050506;
+  --bg-sidebar: #0a0a0c;
+  --bg-surface: #0f0f12;
+  --bg-elevated: #1a1a1f;
+  --bg-active: rgba(228, 228, 231, 0.1);
+  --bg-user-bubble: #18181b;
+  --bg-glass: rgba(15, 15, 18, 0.78);
+  --bg-input: #0b0b0e;
+
+  --accent: #e4e4e7;
+  --accent-hover: #f4f4f5;
+  --accent-muted: rgba(228, 228, 231, 0.14);
+  --accent-fg: #09090b;
+
+  --text-secondary: #c4c4cc;
+  --text-muted: #9a9aa6;
+  --border-strong: rgba(228, 228, 231, 0.32);
+}
+[data-theme="light"][data-palette="obsidian"] {
+  --bg-main: #fafafa;
+  --bg-sidebar: #f2f2f3;
+  --bg-surface: #ffffff;
+  --bg-elevated: #e8e8ec;
+  --bg-active: rgba(24, 24, 27, 0.08);
+  --bg-user-bubble: #ececef;
+  --bg-glass: rgba(255, 255, 255, 0.86);
+  --bg-input: #ffffff;
+
+  --accent: #18181b;
+  --accent-hover: #27272a;
+  --accent-muted: rgba(24, 24, 27, 0.1);
+  --accent-fg: #fafafa;
+
+  --text-primary: #09090b;
+  --text-secondary: #3f3f46;
+  --text-muted: #62626d;
+  --border-strong: rgba(24, 24, 27, 0.28);
+}
+
+/* Soft Sage — Calm Botanical Green */
+[data-palette="sage"] {
+  --bg-main: #070d0b;
+  --bg-sidebar: #0c1411;
+  --bg-surface: #111b17;
+  --bg-elevated: #1b2a24;
+  --bg-active: rgba(134, 189, 158, 0.12);
+  --bg-user-bubble: #15231d;
+  --bg-glass: rgba(17, 27, 23, 0.76);
+  --bg-input: #0e1814;
+
+  --accent: #86bd9e;
+  --accent-hover: #a0ceb4;
+  --accent-muted: rgba(134, 189, 158, 0.15);
+  --accent-fg: #09130e;
+
+  --border-strong: rgba(134, 189, 158, 0.34);
+}
+[data-theme="light"][data-palette="sage"] {
+  --bg-main: #f6f8f6;
+  --bg-sidebar: #ecf1ed;
+  --bg-surface: #ffffff;
+  --bg-elevated: #e3ebe5;
+  --bg-active: rgba(63, 122, 92, 0.11);
+  --bg-user-bubble: #e5efe8;
+  --bg-input: #ffffff;
+
+  --accent: #3f7a5c;
+  --accent-hover: #33654c;
+  --accent-muted: rgba(63, 122, 92, 0.12);
+  --accent-fg: #ffffff;
+
+  --border-strong: rgba(63, 122, 92, 0.34);
+}
+
+/* Warm Sand — Soft Stone & Amber */
+[data-palette="sand"] {
+  --bg-main: #0c0a07;
+  --bg-sidebar: #13100b;
+  --bg-surface: #19150f;
+  --bg-elevated: #272118;
+  --bg-active: rgba(214, 168, 108, 0.12);
+  --bg-user-bubble: #211b13;
+  --bg-glass: rgba(25, 21, 15, 0.76);
+  --bg-input: #14110c;
+
+  --accent: #d6a86c;
+  --accent-hover: #e3bd8a;
+  --accent-muted: rgba(214, 168, 108, 0.15);
+  --accent-fg: #1a1208;
+
+  --text-secondary: #cdc5b8;
+  --text-muted: #a69b8b;
+  --border-strong: rgba(214, 168, 108, 0.35);
+}
+[data-theme="light"][data-palette="sand"] {
+  --bg-main: #faf8f4;
+  --bg-sidebar: #f2ede4;
+  --bg-surface: #ffffff;
+  --bg-elevated: #ebe4d7;
+  --bg-active: rgba(156, 104, 42, 0.1);
+  --bg-user-bubble: #f1e8d9;
+  --bg-input: #ffffff;
+
+  --accent: #9c682a;
+  --accent-hover: #835621;
+  --accent-muted: rgba(156, 104, 42, 0.11);
+  --accent-fg: #ffffff;
+
+  --text-primary: #1c160e;
+  --text-secondary: #544737;
+  --text-muted: #726452;
+  --border-strong: rgba(156, 104, 42, 0.35);
+}
+
+/* Soft Lavender — Muted Dusk Violet */
+[data-palette="lavender"] {
+  --bg-main: #09080f;
+  --bg-sidebar: #0f0d18;
+  --bg-surface: #141221;
+  --bg-elevated: #211e33;
+  --bg-active: rgba(167, 150, 232, 0.13);
+  --bg-user-bubble: #1b182c;
+  --bg-glass: rgba(20, 18, 33, 0.76);
+  --bg-input: #100e1b;
+
+  --accent: #a796e8;
+  --accent-hover: #bdb0f0;
+  --accent-muted: rgba(167, 150, 232, 0.16);
+  --accent-fg: #120e22;
+
+  --text-secondary: #c7c3d8;
+  --text-muted: #9b95b3;
+  --border-strong: rgba(167, 150, 232, 0.36);
+}
+[data-theme="light"][data-palette="lavender"] {
+  --bg-main: #f8f7fb;
+  --bg-sidebar: #efedf6;
+  --bg-surface: #ffffff;
+  --bg-elevated: #e7e3f3;
+  --bg-active: rgba(98, 76, 178, 0.1);
+  --bg-user-bubble: #ece8f8;
+  --bg-input: #ffffff;
+
+  --accent: #624cb2;
+  --accent-hover: #523d9c;
+  --accent-muted: rgba(98, 76, 178, 0.11);
+  --accent-fg: #ffffff;
+
+  --text-primary: #151126;
+  --text-secondary: #4a4366;
+  --text-muted: #686085;
+  --border-strong: rgba(98, 76, 178, 0.34);
+}
+
+/* Dusty Rose — Subtle Warm Mauve */
+[data-palette="rose"] {
+  --bg-main: #0d080a;
+  --bg-sidebar: #140d10;
+  --bg-surface: #1b1216;
+  --bg-elevated: #2a1d23;
+  --bg-active: rgba(224, 152, 168, 0.12);
+  --bg-user-bubble: #24181d;
+  --bg-glass: rgba(27, 18, 22, 0.76);
+  --bg-input: #150e11;
+
+  --accent: #e098a8;
+  --accent-hover: #eab1be;
+  --accent-muted: rgba(224, 152, 168, 0.15);
+  --accent-fg: #1f0d12;
+
+  --text-secondary: #d1c1c6;
+  --text-muted: #a69198;
+  --border-strong: rgba(224, 152, 168, 0.34);
+}
+[data-theme="light"][data-palette="rose"] {
+  --bg-main: #fbf7f8;
+  --bg-sidebar: #f4ecee;
+  --bg-surface: #ffffff;
+  --bg-elevated: #eee3e6;
+  --bg-active: rgba(168, 76, 98, 0.1);
+  --bg-user-bubble: #f5e6ea;
+  --bg-input: #ffffff;
+
+  --accent: #a84c62;
+  --accent-hover: #8f3d51;
+  --accent-muted: rgba(168, 76, 98, 0.11);
+  --accent-fg: #ffffff;
+
+  --text-primary: #211217;
+  --text-secondary: #5c4048;
+  --text-muted: #7a5c65;
+  --border-strong: rgba(168, 76, 98, 0.34);
+}
+
 /* Text size preferences */
 [data-font-size="compact"] {
   --chat-body-size: 15px;
@@ -122,17 +323,17 @@ body {
   background: rgba(166, 183, 179, 0.32);
 }
 
-/* Atmospheric top-right emerald light sweep (restrained, cinematic depth) */
+/* Atmospheric top-right accent light sweep (restrained, cinematic depth) */
 .aster-atmosphere {
   background-image:
-    radial-gradient(760px 420px at 86% -6%, rgba(0, 229, 171, 0.095), transparent 68%),
-    radial-gradient(480px 280px at 54% -10%, rgba(103, 245, 255, 0.035), transparent 64%),
-    radial-gradient(560px 360px at 12% 106%, rgba(0, 229, 171, 0.045), transparent 72%);
+    radial-gradient(760px 420px at 86% -6%, color-mix(in srgb, var(--accent) 9.5%, transparent), transparent 68%),
+    radial-gradient(480px 280px at 54% -10%, color-mix(in srgb, var(--accent) 3.5%, transparent), transparent 64%),
+    radial-gradient(560px 360px at 12% 106%, color-mix(in srgb, var(--accent) 4.5%, transparent), transparent 72%);
 }
 [data-theme="light"] .aster-atmosphere {
   background-image:
-    radial-gradient(720px 380px at 86% -6%, rgba(0, 158, 117, 0.075), transparent 70%),
-    radial-gradient(480px 280px at 12% 106%, rgba(0, 158, 117, 0.035), transparent 72%);
+    radial-gradient(720px 380px at 86% -6%, color-mix(in srgb, var(--accent) 7.5%, transparent), transparent 70%),
+    radial-gradient(480px 280px at 12% 106%, color-mix(in srgb, var(--accent) 3.5%, transparent), transparent 72%);
 }
 
 /* Refined glass surface with subtle top-edge specular highlight */
@@ -262,7 +463,7 @@ body {
 
 .aster-prose blockquote {
   border-left: 2px solid var(--accent);
-  background: rgba(0, 229, 171, 0.04);
+  background: color-mix(in srgb, var(--accent) 4.5%, transparent);
   padding: 0.65rem 1rem;
   margin: 1.1rem 0;
   border-radius: 0 0.5rem 0.5rem 0;
@@ -270,14 +471,14 @@ body {
 }
 
 [data-theme="light"] .aster-prose blockquote {
-  background: rgba(0, 158, 117, 0.05);
+  background: color-mix(in srgb, var(--accent) 5.5%, transparent);
 }
 
 .aster-prose a {
   color: var(--accent);
   text-decoration: underline;
   text-underline-offset: 3px;
-  text-decoration-color: rgba(0, 229, 171, 0.45);
+  text-decoration-color: color-mix(in srgb, var(--accent) 45%, transparent);
 }
 
 .aster-prose a:hover {

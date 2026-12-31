@@ -355,7 +355,7 @@ export function AudioWaveformPlayer({
     });
     observer.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["data-theme"],
+      attributeFilter: ["data-theme", "data-palette"],
     });
     return () => observer.disconnect();
   }, []);
@@ -385,7 +385,7 @@ export function AudioWaveformPlayer({
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
       ctx.clearRect(0, 0, width, height);
 
-      const { accent, mutedBar, hoverBar } = readThemePalette();
+      const { accent, mutedBar } = readThemePalette();
       const barWidth = compact ? 2.5 : 3;
       const gap = compact ? 2 : 2.5;
       const step = barWidth + gap;
@@ -404,15 +404,19 @@ export function AudioWaveformPlayer({
         const y = centerY - barH / 2;
 
         if (i < playedCount) {
+          ctx.globalAlpha = 1;
           ctx.fillStyle = accent;
         } else if (hoverCount >= 0 && i < hoverCount) {
-          ctx.fillStyle = hoverBar;
+          ctx.globalAlpha = 0.45;
+          ctx.fillStyle = accent;
         } else {
+          ctx.globalAlpha = 1;
           ctx.fillStyle = mutedBar;
         }
 
         drawRoundedBar(ctx, x, y, barWidth, barH, barWidth / 2);
       }
+      ctx.globalAlpha = 1;
 
       // Subtle playhead cursor when hovering or actively playing
       if (hoverProgress !== null || displayProgress > 0) {
@@ -899,7 +903,7 @@ export function GeneratingWaveform({
     const observer = new MutationObserver(() => setThemeTick((t) => t + 1));
     observer.observe(document.documentElement, {
       attributes: true,
-      attributeFilter: ["data-theme"],
+      attributeFilter: ["data-theme", "data-palette"],
     });
     return () => observer.disconnect();
   }, []);
