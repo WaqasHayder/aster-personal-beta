@@ -183,7 +183,6 @@ export function VoiceMixTab({
 
   useEffect(() => {
     return () => {
-      abortRef.current?.abort();
       if (outputUrl?.startsWith("blob:")) URL.revokeObjectURL(outputUrl);
     };
   }, [outputUrl]);
@@ -612,7 +611,6 @@ export function VoiceDialogueTab({ canGenerate, isAdmin, adminOnly }: SharedVoic
 
   useEffect(() => {
     return () => {
-      abortRef.current?.abort();
       if (outputUrl?.startsWith("blob:")) URL.revokeObjectURL(outputUrl);
     };
   }, [outputUrl]);
@@ -1036,7 +1034,6 @@ export function VoiceNarrateTab({ canGenerate, isAdmin, adminOnly }: SharedVoice
 
   useEffect(() => {
     return () => {
-      abortRef.current?.abort();
       if (audioPreviewUrl?.startsWith("blob:")) URL.revokeObjectURL(audioPreviewUrl);
       if (outputUrl?.startsWith("blob:")) URL.revokeObjectURL(outputUrl);
     };

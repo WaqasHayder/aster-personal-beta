@@ -280,8 +280,9 @@ export default function VoiceStudioPage() {
 
   useEffect(() => {
     return () => {
-      cloneAbortRef.current?.abort();
-      designAbortRef.current?.abort();
+      // Do NOT abort active Voice Studio requests on navigation unmount so tasks
+      // keep running server-side (especially when "Save to Library" is enabled)
+      // while the user switches to Chat or Images. Only Cancel button aborts.
       if (refPreviewUrl) URL.revokeObjectURL(refPreviewUrl);
       cloneTakesRef.current.forEach((t) => {
         if (t.url.startsWith("blob:")) URL.revokeObjectURL(t.url);
