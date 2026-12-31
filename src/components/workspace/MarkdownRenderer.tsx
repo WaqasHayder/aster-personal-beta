@@ -32,13 +32,32 @@ const CANVAS_LANGUAGES = new Set([
   "bash",
 ]);
 
-function inferArtifactKind(lang: string): string {
+function inferArtifactKind(lang: string, rawCode = ""): string {
   const l = lang.toLowerCase();
   if (l === "html" || l === "htm") return "html";
   if (l === "svg") return "svg";
   if (l === "jsx" || l === "tsx" || l === "react") return "react";
   if (l === "markdown" || l === "md") return "markdown";
+  const trimmed = rawCode.trim();
+  if (/^<!doctype\s+html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed)) return "html";
+  if (/^<svg[\s>]/i.test(trimmed)) return "svg";
+  if (
+    /import\s+[\s\S]*?from\s+['"]react['"]/.test(trimmed) ||
+    /export\s+default\s+(?:function|class|\()/.test(trimmed)
+  ) {
+    return "react";
+  }
   return "code";
+}
+
+function inferArtifactLanguage(lang: string, kind: string): string {
+  const l = lang.toLowerCase();
+  if (l) return l;
+  if (kind === "html") return "html";
+  if (kind === "svg") return "svg";
+  if (kind === "react") return "tsx";
+  if (kind === "markdown") return "md";
+  return "text";
 }
 
 function extractTextFromChildren(node: React.ReactNode): string {
@@ -83,12 +102,13 @@ function CodeBlock({
 
   const handleOpenCanvas = () => {
     if (!onOpenInCanvas) return;
-    const kind = inferArtifactKind(normalizedLang);
-    const label = normalizedLang ? normalizedLang.toUpperCase() : "Code";
+    const kind = inferArtifactKind(normalizedLang, rawCode);
+    const resolvedLang = inferArtifactLanguage(normalizedLang, kind);
+    const label = resolvedLang && resolvedLang !== "text" ? resolvedLang.toUpperCase() : "Code";
     onOpenInCanvas({
       title: `${label} Snippet`,
       kind,
-      language: normalizedLang || "text",
+      language: resolvedLang,
       content: rawCode,
     });
   };

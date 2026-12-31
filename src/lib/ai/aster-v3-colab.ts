@@ -498,14 +498,16 @@ export async function* streamAsterV3Chat(
   if (typeof params.web === "boolean") {
     payload.web = params.web;
   }
-  const firstImage =
+  const rawFirstImage =
     params.image ||
     params.messages
       .slice()
       .reverse()
       .find((m) => m.images && m.images.length > 0)?.images?.[0]?.base64;
-  if (firstImage) {
-    payload.image = firstImage;
+  if (rawFirstImage) {
+    // Strip any data URL prefix so the Colab gateway always receives clean raw base64
+    const dataUrlMatch = rawFirstImage.trim().match(/^data:image\/[a-z0-9.+-]+;base64,(.+)$/i);
+    payload.image = dataUrlMatch ? dataUrlMatch[1] : rawFirstImage.trim();
   }
 
   const res = await safeFetchAsterV3(

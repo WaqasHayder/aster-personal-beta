@@ -35,6 +35,44 @@ function deriveTitle(content: string): string {
   return `${cleaned.slice(0, 57).trim()}...`;
 }
 
+function isImageFileMeta(f: {
+  kind?: string | null;
+  mimeType?: string | null;
+  name?: string | null;
+}): boolean {
+  const kind = (f.kind || "").toLowerCase();
+  const mime = (f.mimeType || "").toLowerCase();
+  const name = (f.name || "").toLowerCase();
+  return (
+    kind === "image" ||
+    kind === "generated_image" ||
+    mime.startsWith("image/") ||
+    /\.(png|jpe?g|webp|gif|bmp|svg)$/.test(name)
+  );
+}
+
+function normalizeImageMimeType(mimeType: string, name: string): string {
+  const cleanMime = (mimeType || "").split(";")[0].trim().toLowerCase();
+  if (cleanMime.startsWith("image/")) return cleanMime;
+  const lower = (name || "").toLowerCase();
+  if (lower.endsWith(".jpg") || lower.endsWith(".jpeg")) return "image/jpeg";
+  if (lower.endsWith(".webp")) return "image/webp";
+  if (lower.endsWith(".gif")) return "image/gif";
+  if (lower.endsWith(".svg")) return "image/svg+xml";
+  if (lower.endsWith(".bmp")) return "image/bmp";
+  return "image/png";
+}
+
+function parseAttachmentList(raw: string | null | undefined): AttachmentItem[] {
+  if (!raw) return [];
+  try {
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? (parsed as AttachmentItem[]) : [];
+  } catch {
+    return [];
+  }
+}
+
 export async function POST(req: NextRequest) {
   const auth = await requireUser();
   if (auth.error) return auth.error;
@@ -84,9 +122,7 @@ export async function POST(req: NextRequest) {
         })
       : [];
 
-  const hasImages = storedFiles.some(
-    (f) => f.kind === "image" || f.kind === "generated_image" || f.mimeType.startsWith("image/")
-  );
+  const hasImages = storedFiles.some((f) => isImageFileMeta(f));
 
   const requestedCapability = hasImages
     ? "vision"
@@ -184,23 +220,51 @@ export async function POST(req: NextRequest) {
 
   const imageParts: ChatImagePart[] = [];
   const extractedFileTexts: string[] = [];
+  const imageAttachmentNotes: string[] = [];
 
   for (const f of storedFiles) {
-    if (f.mimeType.startsWith("image/") && resolvedModel.supportsVision) {
+    if (isImageFileMeta(f)) {
+      if (!resolvedModel.supportsVision) {
+        console.warn(
+          `[chat/stream] Image "${f.name}" skipped: model ${resolvedModel.displayName} has supportsVision=false`
+        );
+        imageAttachmentNotes.push(
+          `[System note: The user attached an image ("${f.name}"), but the currently selected model (${resolvedModel.displayName}) does not support image/vision inputs. Do NOT ask the user to upload the image again—clearly explain that this model cannot view images and suggest switching to a vision-capable model.]`
+        );
+        continue;
+      }
       try {
         const buf = await readStoredFile(f.storagePath);
+        if (buf.length === 0) {
+          throw new Error("Stored image file is empty.");
+        }
         imageParts.push({
-          mimeType: f.mimeType,
+          mimeType: normalizeImageMimeType(f.mimeType, f.name),
           base64: buf.toString("base64"),
         });
-      } catch {
-        // skip unreadable image
+      } catch (err) {
+        console.warn(
+          `[chat/stream] Failed to read attached image (${f.id}):`,
+          err instanceof Error ? err.message : "unknown error"
+        );
+        imageAttachmentNotes.push(
+          `[System note: The user attached an image ("${f.name}"), but the server could not read the image data from storage. Let the user know the image failed to load and ask them to re-upload it.]`
+        );
       }
     } else if (f.extractedText) {
       extractedFileTexts.push(
         `--- Attached file: ${f.name} ---\n${f.extractedText.slice(0, 25_000)}\n--- End of ${f.name} ---`
       );
     }
+  }
+
+  if (
+    resolvedModel.provider.type === "aster_v3_colab" &&
+    imageParts.length > 1
+  ) {
+    imageAttachmentNotes.push(
+      `[System note: The user attached ${imageParts.length} images; this gateway forwarded the first image only.]`
+    );
   }
 
   // Save the user message
@@ -314,24 +378,69 @@ export async function POST(req: NextRequest) {
           { role: "system", content: systemPrompt },
         ];
 
+        let carriedForwardImage: ChatImagePart | null = null;
+        if (imageParts.length === 0 && !hasImages && resolvedModel.supportsVision) {
+          const recentSlice = priorMessages.slice(-4).reverse();
+          for (const pm of recentSlice) {
+            if (pm.role !== "user") continue;
+            const atts = parseAttachmentList(pm.attachments);
+            const imgAtt = atts.find((a) => isImageFileMeta(a) && a.fileId);
+            if (imgAtt) {
+              try {
+                const storedPrev = await prisma.storedFile.findFirst({
+                  where: { id: imgAtt.fileId, userId: auth.user.id },
+                });
+                if (storedPrev) {
+                  const buf = await readStoredFile(storedPrev.storagePath);
+                  if (buf.length > 0) {
+                    carriedForwardImage = {
+                      mimeType: normalizeImageMimeType(storedPrev.mimeType, storedPrev.name),
+                      base64: buf.toString("base64"),
+                    };
+                    break;
+                  }
+                }
+              } catch {
+                // ignore unreadable historical image
+              }
+            }
+          }
+        }
+
+        const effectiveImages: ChatImagePart[] =
+          imageParts.length > 0
+            ? imageParts
+            : carriedForwardImage
+            ? [carriedForwardImage]
+            : [];
+
         for (const m of priorMessages) {
           if (m.role === "user" || m.role === "assistant") {
+            let msgContent = m.content;
+            if (m.role === "user") {
+              const atts = parseAttachmentList(m.attachments);
+              const imgNames = atts.filter((a) => isImageFileMeta(a)).map((a) => a.name);
+              if (imgNames.length > 0) {
+                msgContent = `${msgContent}\n[Attached image${imgNames.length > 1 ? "s" : ""}: ${imgNames.join(", ")}]`;
+              }
+            }
             chatMessages.push({
               role: m.role,
-              content: m.content,
+              content: msgContent,
             });
           }
         }
 
+        const contextBlocks = [...imageAttachmentNotes, ...extractedFileTexts];
         const enrichedUserContent =
-          extractedFileTexts.length > 0
-            ? `${content}\n\n${extractedFileTexts.join("\n\n")}`
+          contextBlocks.length > 0
+            ? `${content}\n\n${contextBlocks.join("\n\n")}`
             : content;
 
         chatMessages.push({
           role: "user",
           content: enrichedUserContent,
-          images: imageParts.length > 0 ? imageParts : undefined,
+          images: effectiveImages.length > 0 ? effectiveImages : undefined,
         });
 
         for await (const chunk of chatStream({
@@ -340,7 +449,7 @@ export async function POST(req: NextRequest) {
           messages: chatMessages,
           memory: memories.map((m) => m.content),
           web: webResearch,
-          image: imageParts[0]?.base64,
+          image: effectiveImages[0]?.base64,
           signal: req.signal,
         })) {
           if (req.signal.aborted) break;
@@ -459,11 +568,12 @@ export async function POST(req: NextRequest) {
             modelId: resolvedModel.id,
             modelName: resolvedModel.displayName,
             providerSlug: resolvedModel.provider.slug,
-            requestType: hasImages
-              ? "vision"
-              : webResearch
-              ? "research"
-              : "chat",
+            requestType:
+              imageParts.length > 0
+                ? "vision"
+                : webResearch
+                ? "research"
+                : "chat",
             promptTokens,
             completionTokens,
             totalTokens: promptTokens + completionTokens,

@@ -320,6 +320,39 @@ async function main() {
     return `Decoded ${img.buffer.length}-byte PNG from NDJSON stream`;
   });
 
+  // 7b. Image attachment forwarding on POST /ask (raw base64 + data URL stripping)
+  await test("POST /ask forwards attached image as raw base64 (stripping data URL prefix)", async () => {
+    const rawB64 =
+      "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=";
+    let seenImage: unknown = undefined;
+    const mockFetch: typeof fetch = async (_input, init) => {
+      const body = JSON.parse(String(init?.body || "{}"));
+      seenImage = body.image;
+      return makeNDJSONResponse([JSON.stringify({ text: "I see the image." })]);
+    };
+
+    const chunks: ChatStreamChunk[] = [];
+    for await (const chunk of streamAsterV3Chat(
+      {
+        provider: mockProvider,
+        modelKey: "qwen3:32b",
+        messages: [
+          {
+            role: "user",
+            content: "Describe this",
+            images: [{ mimeType: "image/png", base64: `data:image/png;base64,${rawB64}` }],
+          },
+        ],
+      },
+      mockFetch
+    )) {
+      chunks.push(chunk);
+    }
+
+    assert(seenImage === rawB64, "Expected data URL prefix stripped to raw base64 in payload.image");
+    return "Image forwarded cleanly as raw base64";
+  });
+
   // 8. Existing DB providers preserved (read-only check)
   await test("Existing DB providers (including verified Gemini if present) remain untouched", async () => {
     const prisma = new PrismaClient();

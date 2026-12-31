@@ -26,28 +26,74 @@ import type { ArtifactDTO } from "@/types/aster";
 import { cn, formatRelativeDate } from "@/lib/utils";
 
 type ViewportMode = "desktop" | "tablet" | "mobile";
+type PreviewKind = "html" | "svg" | "react" | "css" | "markdown" | "none";
 
-function buildSandboxedSrcDoc(kind: string, language: string, code: string): string {
+function detectPreviewKind(kind: string, language: string, code: string): PreviewKind {
   const k = kind.toLowerCase();
   const l = language.toLowerCase();
 
-  if (k === "svg" || l === "svg") {
+  if (k === "markdown" || k === "document" || l === "markdown" || l === "md") return "markdown";
+  if (k === "svg" || l === "svg") return "svg";
+  if (k === "html" || l === "html" || l === "htm") return "html";
+  if (l === "css") return "css";
+  if (k === "react" || l === "jsx" || l === "tsx" || l === "react") return "react";
+
+  const trimmed = code.trim();
+  if (!trimmed) return "none";
+  if (/^<!doctype\s+html/i.test(trimmed) || /^<html[\s>]/i.test(trimmed)) return "html";
+  if (/^<svg[\s>]/i.test(trimmed)) return "svg";
+  if (
+    /import\s+[\s\S]*?from\s+['"]react['"]/.test(trimmed) ||
+    /export\s+default\s+(?:function|class|\()/.test(trimmed)
+  ) {
+    return "react";
+  }
+  return "none";
+}
+
+function buildSandboxedSrcDoc(previewKind: PreviewKind, code: string, isLight: boolean): string {
+  const bg = isLight ? "#f8faf9" : "#071413";
+  const fg = isLight ? "#10201c" : "#f1f5f4";
+  const cardBg = isLight ? "#ffffff" : "#0d1f1d";
+  const border = isLight ? "#d6e0dc" : "#1f3734";
+
+  if (previewKind === "svg") {
     return `<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
 <style>
-  html, body { margin: 0; padding: 0; width: 100%; height: 100%; background: #071413; display: flex; align-items: center; justify-content: center; overflow: auto; }
-  svg { max-width: 92%; max-height: 92%; }
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 16px;
+    width: 100%;
+    height: 100%;
+    background: ${bg};
+    color: ${fg};
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    overflow: auto;
+  }
+  svg {
+    display: block;
+    max-width: 100%;
+    max-height: 100%;
+    width: auto;
+    height: auto;
+    min-width: 48px;
+  }
 </style>
 </head>
 <body>${code}</body>
 </html>`;
   }
 
-  if (k === "html" || l === "html" || l === "htm") {
+  if (previewKind === "html") {
     const trimmed = code.trim();
-    if (/^<!doctype/i.test(trimmed) || /^<html/i.test(trimmed)) {
+    if (/^<!doctype/i.test(trimmed) || /^<html[\s>]/i.test(trimmed)) {
       return trimmed;
     }
     return `<!DOCTYPE html>
@@ -56,31 +102,44 @@ function buildSandboxedSrcDoc(kind: string, language: string, code: string): str
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <style>
-  body { margin: 0; padding: 20px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; color: #f5f5f7; background: #071413; }
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    min-height: 100%;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    color: ${fg};
+    background: ${bg};
+  }
+  body { padding: 20px; line-height: 1.5; }
 </style>
 </head>
 <body>${code}</body>
 </html>`;
   }
 
-  if (l === "css") {
+  if (previewKind === "css") {
     return `<!DOCTYPE html>
 <html>
 <head>
 <meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<style>
+  html, body { margin: 0; padding: 24px; background: ${bg}; color: ${fg}; font-family: system-ui, sans-serif; }
+  .preview-demo { background: ${cardBg}; border: 1px solid ${border}; border-radius: 14px; padding: 24px; max-width: 560px; }
+</style>
 <style>${code}</style>
 </head>
-<body style="font-family: system-ui, sans-serif; padding: 24px;">
+<body>
   <div class="preview-demo">
     <h1>CSS Preview</h1>
     <p>Styles applied to this sandboxed document.</p>
-    <button>Sample Button</button>
+    <button type="button">Sample Button</button>
   </div>
 </body>
 </html>`;
   }
 
-  if (k === "react" || l === "jsx" || l === "tsx" || l === "react") {
+  if (previewKind === "react") {
     const safeCode = code.replace(/<\/script>/gi, "<\\/script>");
     return `<!DOCTYPE html>
 <html>
@@ -88,8 +147,26 @@ function buildSandboxedSrcDoc(kind: string, language: string, code: string): str
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
 <style>
-  body { margin: 0; padding: 20px; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #071413; color: #f5f5f7; }
-  .err { color: #f87171; font-family: monospace; white-space: pre-wrap; padding: 12px; border: 1px solid rgba(248,113,113,0.3); border-radius: 8px; background: rgba(248,113,113,0.08); }
+  *, *::before, *::after { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    min-height: 100%;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    background: ${bg};
+    color: ${fg};
+  }
+  body { padding: 16px; }
+  .err {
+    color: ${isLight ? "#b91c1c" : "#fca5a5"};
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    white-space: pre-wrap;
+    word-break: break-word;
+    padding: 12px 14px;
+    border: 1px solid rgba(248, 113, 113, 0.35);
+    border-radius: 10px;
+    background: rgba(248, 113, 113, 0.08);
+  }
 </style>
 <script crossorigin src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
 <script crossorigin src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
@@ -98,26 +175,101 @@ function buildSandboxedSrcDoc(kind: string, language: string, code: string): str
 <body>
 <div id="root"></div>
 <script>
-  window.onerror = function(msg) {
-    document.getElementById('root').innerHTML = '<div class="err">' + String(msg) + '</div>';
-  };
+  function showError(message) {
+    var root = document.getElementById('root');
+    if (!root) return;
+    var box = document.createElement('div');
+    box.className = 'err';
+    box.textContent = String(message || 'Preview error');
+    root.innerHTML = '';
+    root.appendChild(box);
+  }
+
+  window.addEventListener('error', function (ev) {
+    showError(ev.error && ev.error.message ? ev.error.message : ev.message);
+  });
+  window.addEventListener('unhandledrejection', function (ev) {
+    showError(ev.reason && ev.reason.message ? ev.reason.message : ev.reason);
+  });
+
   try {
-    if (!window.React || !window.Babel) {
-      document.getElementById('root').innerHTML = '<div class="err">React preview requires network access to load the sandboxed runtime. Switch to the Code tab to inspect or edit.</div>';
+    if (!window.React || !window.ReactDOM || !window.Babel) {
+      showError('React preview requires network access to load the sandboxed runtime. Switch to the Code tab to inspect or edit.');
     } else {
-      const raw = ${JSON.stringify(safeCode)};
-      const cleaned = raw
-        .replace(/^\\s*import\\s+.*?;?\\s*$/gm, '')
-        .replace(/export\\s+default\\s+function\\s+([A-Za-z0-9_]+)/, 'function $1')
-        .replace(/export\\s+default\\s+/, 'const __DefaultExport = ');
-      const fnMatch = raw.match(/export\\s+default\\s+function\\s+([A-Za-z0-9_]+)/) || raw.match(/function\\s+([A-Z][A-Za-z0-9_]*)/);
-      const compName = fnMatch ? fnMatch[1] : '__DefaultExport';
-      const wrapped = cleaned + '\\n;const __Root = typeof ' + compName + ' !== "undefined" ? ' + compName + ' : (() => React.createElement("div", null, "Component rendered")); ReactDOM.createRoot(document.getElementById("root")).render(React.createElement(__Root));';
-      const compiled = Babel.transform(wrapped, { presets: ['react', 'typescript'], filename: 'component.tsx' }).code;
-      new Function('React', 'ReactDOM', compiled)(window.React, window.ReactDOM);
+      var raw = ${JSON.stringify(safeCode)};
+
+      // Strip single-line and multi-line ESM imports so browser compilation succeeds
+      var cleaned = raw
+        .replace(/^\\s*import\\s+(?:type\\s+)?[\\s\\S]*?\\s+from\\s+['"][^'"]+['"];?\\s*$/gm, '')
+        .replace(/^\\s*import\\s+['"][^'"]+['"];?\\s*$/gm, '')
+        .replace(/^\\s*export\\s+\\{\\s*[^}]+\\s*\\};?\\s*$/gm, '');
+
+      var compExpr = null;
+
+      // Capture export default forms
+      var expDefFn = cleaned.match(/export\\s+default\\s+function\\s+([A-Za-z0-9_]+)/);
+      var expDefClass = cleaned.match(/export\\s+default\\s+class\\s+([A-Za-z0-9_]+)/);
+      var expDefId = cleaned.match(/export\\s+default\\s+([A-Za-z_][A-Za-z0-9_]*)\\s*;?/);
+
+      if (expDefFn) {
+        compExpr = expDefFn[1];
+        cleaned = cleaned.replace(/export\\s+default\\s+function\\s+/, 'function ');
+      } else if (expDefClass) {
+        compExpr = expDefClass[1];
+        cleaned = cleaned.replace(/export\\s+default\\s+class\\s+/, 'class ');
+      } else if (expDefId && !['function', 'class', 'async', 'const', 'let', 'var'].includes(expDefId[1])) {
+        compExpr = expDefId[1];
+        cleaned = cleaned.replace(/export\\s+default\\s+[A-Za-z_][A-Za-z0-9_]*\\s*;?/, '');
+      } else if (/export\\s+default\\s+/.test(cleaned)) {
+        compExpr = '__AsterDefaultExport';
+        cleaned = cleaned.replace(/export\\s+default\\s+/, 'const __AsterDefaultExport = ');
+      }
+
+      // Remove remaining named exports
+      cleaned = cleaned.replace(/^\\s*export\\s+(?=(?:async\\s+)?function|const|let|var|class|interface|type)/gm, '');
+
+      if (!compExpr) {
+        var namedFn = cleaned.match(/(?:function|class)\\s+([A-Z][A-Za-z0-9_]*)/);
+        var namedConst = cleaned.match(/const\\s+([A-Z][A-Za-z0-9_]*)\\s*=/);
+        compExpr = namedFn ? namedFn[1] : (namedConst ? namedConst[1] : null);
+      }
+
+      var prelude = [
+        'const {',
+        '  useState, useEffect, useLayoutEffect, useMemo, useCallback, useRef,',
+        '  useReducer, useContext, createContext, forwardRef, memo, Fragment,',
+        '  Children, cloneElement, isValidElement, useId, useTransition, useDeferredValue',
+        '} = React;',
+        'class __AsterErrorBoundary extends React.Component {',
+        '  constructor(props) { super(props); this.state = { error: null }; }',
+        '  static getDerivedStateFromError(error) { return { error }; }',
+        '  render() {',
+        '    if (this.state.error) {',
+        '      return React.createElement("div", { className: "err" }, String(this.state.error.message || this.state.error));',
+        '    }',
+        '    return this.props.children;',
+        '  }',
+        '}'
+      ].join('\\n');
+
+      var mount = compExpr
+        ? '\\n;const __AsterTarget = typeof ' + compExpr + ' === "function" ? ' + compExpr + ' : null;' +
+          'if (!__AsterTarget) { showError("Could not find a React component to render."); }' +
+          'else { ReactDOM.createRoot(document.getElementById("root")).render(React.createElement(__AsterErrorBoundary, null, React.createElement(__AsterTarget))); }'
+        : '\\n;showError("No React component export found. Export a component (e.g. export default function App() { ... }).");';
+
+      var compiled = Babel.transform(prelude + '\\n' + cleaned + mount, {
+        presets: [
+          ['react', { runtime: 'classic' }],
+          'typescript'
+        ],
+        filename: 'component.tsx'
+      }).code;
+
+      new Function('React', 'ReactDOM', 'showError', compiled)(window.React, window.ReactDOM, showError);
     }
   } catch (e) {
-    document.getElementById('root').innerHTML = '<div class="err">' + String(e) + '</div>';
+    showError(e && e.message ? e.message : e);
   }
 </script>
 </body>
@@ -158,9 +310,22 @@ export function CanvasPanel() {
   const [selectedVersionNum, setSelectedVersionNum] = useState<number | null>(null);
   const [draftCode, setDraftCode] = useState("");
   const [saving, setSaving] = useState(false);
+  const [iframeLoading, setIframeLoading] = useState(false);
+  const [isLightTheme, setIsLightTheme] = useState(false);
 
   const draggingRef = useRef(false);
   const versionRef = useRef<HTMLDivElement>(null);
+
+  // Sync preview theme with Aster's active data-theme attribute
+  useEffect(() => {
+    const syncTheme = () => {
+      setIsLightTheme(document.documentElement.getAttribute("data-theme") === "light");
+    };
+    syncTheme();
+    const obs = new MutationObserver(syncTheme);
+    obs.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] });
+    return () => obs.disconnect();
+  }, []);
 
   const artifact: ArtifactDTO | null = useMemo(() => {
     if (!activeArtifacts.length) return null;
@@ -196,15 +361,12 @@ export function CanvasPanel() {
     }
   }, [currentVersionObj]);
 
-  const canPreview = useMemo(() => {
-    if (!artifact) return false;
-    const k = artifact.kind.toLowerCase();
-    const l = artifact.language.toLowerCase();
-    return (
-      ["html", "svg", "react", "markdown", "document"].includes(k) ||
-      ["html", "htm", "svg", "jsx", "tsx", "react", "css", "markdown", "md"].includes(l)
-    );
-  }, [artifact]);
+  const previewKind = useMemo<PreviewKind>(() => {
+    if (!artifact) return "none";
+    return detectPreviewKind(artifact.kind, artifact.language, draftCode || currentVersionObj?.content || "");
+  }, [artifact, draftCode, currentVersionObj?.content]);
+
+  const canPreview = previewKind !== "none";
 
   useEffect(() => {
     if (artifact && !canPreview) {
@@ -215,14 +377,31 @@ export function CanvasPanel() {
   }, [artifact?.id, canPreview]);
 
   useEffect(() => {
+    if (tab === "preview" && canPreview && previewKind !== "markdown") {
+      setIframeLoading(true);
+    } else {
+      setIframeLoading(false);
+    }
+  }, [tab, canPreview, previewKind, refreshKey, artifact?.id, currentVersionObj?.version]);
+
+  useEffect(() => {
     const onOutside = (e: MouseEvent) => {
       if (versionRef.current && !versionRef.current.contains(e.target as Node)) {
         setVersionMenuOpen(false);
       }
     };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape" && isFullscreen) {
+        setIsFullscreen(false);
+      }
+    };
     document.addEventListener("mousedown", onOutside);
-    return () => document.removeEventListener("mousedown", onOutside);
-  }, []);
+    document.addEventListener("keydown", onKeyDown);
+    return () => {
+      document.removeEventListener("mousedown", onOutside);
+      document.removeEventListener("keydown", onKeyDown);
+    };
+  }, [isFullscreen]);
 
   // Desktop split-pane resize drag
   useEffect(() => {
@@ -245,17 +424,14 @@ export function CanvasPanel() {
     };
   }, []);
 
+  const isMarkdown = previewKind === "markdown";
+
+  const srcDoc = useMemo(() => {
+    if (!canPreview || isMarkdown) return "";
+    return buildSandboxedSrcDoc(previewKind, draftCode, isLightTheme);
+  }, [canPreview, isMarkdown, previewKind, draftCode, isLightTheme]);
+
   if (!canvasOpen || !artifact) return null;
-
-  const isMarkdown =
-    artifact.kind === "markdown" ||
-    artifact.kind === "document" ||
-    artifact.language === "markdown" ||
-    artifact.language === "md";
-
-  const srcDoc = !isMarkdown
-    ? buildSandboxedSrcDoc(artifact.kind, artifact.language, draftCode)
-    : "";
 
   const isDirty = currentVersionObj ? draftCode !== currentVersionObj.content : false;
 
@@ -347,7 +523,7 @@ export function CanvasPanel() {
         "flex flex-col bg-[var(--bg-sidebar)] border-l border-[var(--border-subtle)] shrink-0 z-30",
         isFullscreen
           ? "fixed inset-0 z-50 w-full h-dvh border-l-0"
-          : "fixed inset-0 md:static md:inset-auto w-full md:w-[var(--canvas-width)] h-full"
+          : "fixed inset-0 md:relative md:inset-auto w-full md:w-[var(--canvas-width)] h-dvh md:h-full"
       )}
       aria-label="Interactive Canvas"
     >
@@ -365,14 +541,14 @@ export function CanvasPanel() {
       )}
 
       {/* Top Toolbar */}
-      <div className="flex items-center justify-between gap-2 px-3 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] shrink-0">
+      <div className="flex flex-wrap sm:flex-nowrap items-center justify-between gap-2 px-3 py-2.5 border-b border-[var(--border-subtle)] bg-[var(--bg-surface)] shrink-0">
         {/* Left: Artifact selector / title */}
         <div className="flex items-center gap-2 min-w-0">
           {activeArtifacts.length > 1 ? (
             <select
               value={artifact.id}
               onChange={(e) => setSelectedArtifactId(e.target.value)}
-              className="bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-primary)] max-w-[180px] truncate focus:outline-none focus:border-[var(--border-strong)]"
+              className="bg-[var(--bg-elevated)] border border-[var(--border-subtle)] rounded-lg px-2 py-1 text-xs font-medium text-[var(--text-primary)] max-w-[160px] truncate focus:outline-none focus:border-[var(--border-strong)]"
             >
               {activeArtifacts.map((a) => (
                 <option key={a.id} value={a.id}>
@@ -381,13 +557,13 @@ export function CanvasPanel() {
               ))}
             </select>
           ) : (
-            <span className="text-xs font-medium text-[var(--text-primary)] truncate max-w-[160px]">
+            <span className="text-xs font-medium text-[var(--text-primary)] truncate max-w-[150px]">
               {artifact.title}
             </span>
           )}
 
           {/* Preview / Code Tabs */}
-          <div className="inline-flex items-center p-0.5 rounded-lg bg-[var(--bg-sidebar)] border border-[var(--border-subtle)]">
+          <div className="inline-flex items-center p-0.5 rounded-lg bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] shrink-0">
             {canPreview && (
               <button
                 type="button"
@@ -420,7 +596,7 @@ export function CanvasPanel() {
         </div>
 
         {/* Right: Controls */}
-        <div className="flex items-center gap-1 shrink-0">
+        <div className="flex items-center gap-1 shrink-0 ml-auto">
           {tab === "preview" && canPreview && !isMarkdown && (
             <>
               <div className="hidden sm:inline-flex items-center p-0.5 rounded-lg bg-[var(--bg-sidebar)] border border-[var(--border-subtle)] mr-1">
@@ -575,18 +751,25 @@ export function CanvasPanel() {
       <div className="flex-1 min-h-0 flex flex-col overflow-hidden bg-[var(--bg-main)]">
         {tab === "preview" && canPreview ? (
           isMarkdown ? (
-            <div className="flex-1 overflow-y-auto p-6">
+            <div className="flex-1 min-h-0 overflow-y-auto p-6">
               <MarkdownRenderer content={draftCode} />
             </div>
           ) : (
-            <div className="flex-1 overflow-auto flex justify-center bg-[#061110] p-2 sm:p-3">
+            <div className="relative flex-1 min-h-0 overflow-auto flex justify-center bg-[var(--bg-main)] p-2 sm:p-3">
+              {iframeLoading && (
+                <div className="pointer-events-none absolute top-4 right-4 z-10 inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-[var(--bg-surface)]/90 border border-[var(--border-subtle)] text-[11px] text-[var(--text-secondary)]">
+                  <Loader2 className="w-3 h-3 animate-spin text-[var(--accent)]" />
+                  <span>Loading preview...</span>
+                </div>
+              )}
               <iframe
-                key={`${artifact.id}-${currentVersionObj?.version}-${refreshKey}`}
+                key={`${artifact.id}-${currentVersionObj?.version}-${refreshKey}-${isLightTheme ? "l" : "d"}`}
                 title={artifact.title}
                 sandbox="allow-scripts"
                 srcDoc={srcDoc}
+                onLoad={() => setIframeLoading(false)}
                 style={{ width: viewportWidth }}
-                className="h-full min-h-[300px] bg-white rounded-lg border border-[var(--border-subtle)] transition-[width] duration-200"
+                className="w-full h-full min-h-[360px] flex-1 rounded-lg border border-[var(--border-subtle)] bg-[var(--bg-main)] transition-[width] duration-200"
               />
             </div>
           )
