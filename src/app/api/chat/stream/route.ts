@@ -18,16 +18,21 @@ export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300;
 
-const chatStreamSchema = z.object({
-  conversationId: z.string().trim().min(1).nullable().optional(),
-  projectId: z.string().trim().min(1).nullable().optional(),
-  content: z.string().trim().min(1, "Message cannot be empty.").max(100_000),
-  modelId: z.string().trim().min(1).nullable().optional(),
-  attachmentIds: z.array(z.string().trim().min(1)).max(10).optional(),
-  webResearch: z.boolean().optional(),
-  deepReasoning: z.boolean().optional(),
-  isTemporary: z.boolean().optional(),
-});
+const chatStreamSchema = z
+  .object({
+    conversationId: z.string().trim().min(1).nullable().optional(),
+    projectId: z.string().trim().min(1).nullable().optional(),
+    content: z.string().trim().max(100_000).default(""),
+    modelId: z.string().trim().min(1).nullable().optional(),
+    attachmentIds: z.array(z.string().trim().min(1)).max(10).optional(),
+    webResearch: z.boolean().optional(),
+    deepReasoning: z.boolean().optional(),
+    isTemporary: z.boolean().optional(),
+  })
+  .refine(
+    (d) => d.content.length > 0 || (d.attachmentIds?.length ?? 0) > 0,
+    { message: "Message cannot be empty." }
+  );
 
 function deriveTitle(content: string): string {
   const cleaned = content.replace(/\s+/g, " ").trim();
@@ -380,7 +385,11 @@ export async function POST(req: NextRequest) {
 
         let carriedForwardImage: ChatImagePart | null = null;
         if (imageParts.length === 0 && !hasImages && resolvedModel.supportsVision) {
-          const recentSlice = priorMessages.slice(-4).reverse();
+          // Only carry forward an image from a turn that actually received an assistant reply
+          // (never re-attach an image from a failed/unanswered turn, which poisons text follow-ups).
+          const lastAssistantIdx = priorMessages.map((m) => m.role).lastIndexOf("assistant");
+          const answeredPrior = lastAssistantIdx >= 0 ? priorMessages.slice(0, lastAssistantIdx) : [];
+          const recentSlice = answeredPrior.slice(-4).reverse();
           for (const pm of recentSlice) {
             if (pm.role !== "user") continue;
             const atts = parseAttachmentList(pm.attachments);
@@ -431,11 +440,17 @@ export async function POST(req: NextRequest) {
           }
         }
 
+        const effectiveContent =
+          content.length > 0
+            ? content
+            : hasImages
+            ? "Please analyze the attached image(s)."
+            : "Please review the attached file(s).";
         const contextBlocks = [...imageAttachmentNotes, ...extractedFileTexts];
         const enrichedUserContent =
           contextBlocks.length > 0
-            ? `${content}\n\n${contextBlocks.join("\n\n")}`
-            : content;
+            ? `${effectiveContent}\n\n${contextBlocks.join("\n\n")}`
+            : effectiveContent;
 
         chatMessages.push({
           role: "user",

@@ -498,19 +498,28 @@ export async function* streamAsterV3Chat(
   if (typeof params.web === "boolean") {
     payload.web = params.web;
   }
-  const rawFirstImage =
-    params.image ||
-    params.messages
-      .slice()
-      .reverse()
-      .find((m) => m.images && m.images.length > 0)?.images?.[0]?.base64;
+  const firstImagePart = params.messages
+    .slice()
+    .reverse()
+    .find((m) => m.images && m.images.length > 0)?.images?.[0];
+  const rawFirstImage = params.image || firstImagePart?.base64;
+  const firstImageMime = firstImagePart?.mimeType || "image/png";
+  let rawBase64Image: string | null = null;
+  let dataUrlImage: string | null = null;
   if (rawFirstImage) {
-    // Strip any data URL prefix so the Colab gateway always receives clean raw base64
-    const dataUrlMatch = rawFirstImage.trim().match(/^data:image\/[a-z0-9.+-]+;base64,(.+)$/i);
-    payload.image = dataUrlMatch ? dataUrlMatch[1] : rawFirstImage.trim();
+    const trimmedImg = rawFirstImage.trim();
+    const dataUrlMatch = trimmedImg.match(/^data:(image\/[a-z0-9.+-]+);base64,(.+)$/i);
+    if (dataUrlMatch) {
+      rawBase64Image = dataUrlMatch[2];
+      dataUrlImage = trimmedImg;
+    } else {
+      rawBase64Image = trimmedImg;
+      dataUrlImage = `data:${firstImageMime};base64,${trimmedImg}`;
+    }
+    payload.image = rawBase64Image;
   }
 
-  const res = await safeFetchAsterV3(
+  let res = await safeFetchAsterV3(
     url,
     {
       method: "POST",
@@ -526,7 +535,36 @@ export async function* streamAsterV3Chat(
     fetchImpl
   );
 
-  if (!res.ok || !res.body) {
+  // If the Colab gateway rejects raw base64 with HTTP 400 Invalid image,
+  // retry once with full data URL encoding before surfacing the error.
+  if (!res.ok && res.status === 400 && dataUrlImage && rawBase64Image) {
+    const firstErr = await readSafeError(res, params.provider.apiKey);
+    if (/invalid\s+image/i.test(firstErr)) {
+      payload.image = dataUrlImage;
+      res = await safeFetchAsterV3(
+        url,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Accept: "application/x-ndjson, application/json",
+          },
+          body: JSON.stringify(payload),
+        },
+        params.provider.apiKey,
+        STREAM_TIMEOUT_MS,
+        params.signal,
+        fetchImpl
+      );
+      if (!res.ok || !res.body) {
+        throw new Error(
+          `Provider error (${params.provider.name}): ${await readSafeError(res, params.provider.apiKey)}`
+        );
+      }
+    } else {
+      throw new Error(`Provider error (${params.provider.name}): ${firstErr}`);
+    }
+  } else if (!res.ok || !res.body) {
     throw new Error(
       `Provider error (${params.provider.name}): ${await readSafeError(res, params.provider.apiKey)}`
     );
