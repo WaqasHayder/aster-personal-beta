@@ -67,6 +67,77 @@ interface BrowserSpeechRecognition {
   stop: () => void;
 }
 
+const MAX_AI_IMAGE_BYTES = 450 * 1024;
+const TARGET_AI_IMAGE_BYTES = 650 * 1024;
+const MAX_AI_IMAGE_DIM = 1280;
+
+async function optimizeImageForAI(file: File): Promise<File> {
+  const mime = (file.type || "").toLowerCase();
+  if (
+    file.size <= MAX_AI_IMAGE_BYTES ||
+    !["image/png", "image/jpeg", "image/webp"].includes(mime)
+  ) {
+    return file;
+  }
+
+  let objectUrl: string | null = null;
+  try {
+    objectUrl = URL.createObjectURL(file);
+    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+      const el = new Image();
+      el.onload = () => resolve(el);
+      el.onerror = () => reject(new Error("Image decode failed"));
+      el.src = objectUrl!;
+    });
+
+    const attempts: Array<{ maxDim: number; quality: number }> = [
+      { maxDim: MAX_AI_IMAGE_DIM, quality: 0.85 },
+      { maxDim: 1024, quality: 0.72 },
+      { maxDim: 800, quality: 0.65 },
+    ];
+
+    let bestBlob: Blob | null = null;
+    for (const { maxDim, quality } of attempts) {
+      const longest = Math.max(img.naturalWidth, img.naturalHeight);
+      const scale = longest > maxDim ? maxDim / longest : 1;
+      const w = Math.max(1, Math.round(img.naturalWidth * scale));
+      const h = Math.max(1, Math.round(img.naturalHeight * scale));
+
+      const canvas = document.createElement("canvas");
+      canvas.width = w;
+      canvas.height = h;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return file;
+
+      // White background prevents transparent PNG regions turning black in JPEG
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, w, h);
+      ctx.drawImage(img, 0, 0, w, h);
+
+      const blob = await new Promise<Blob | null>((resolve) =>
+        canvas.toBlob(resolve, "image/jpeg", quality)
+      );
+      if (!blob) continue;
+      bestBlob = blob;
+      if (blob.size <= TARGET_AI_IMAGE_BYTES) break;
+    }
+
+    if (!bestBlob || bestBlob.size >= file.size) {
+      return file;
+    }
+
+    const stem = file.name.replace(/\.[^.]+$/, "") || "image";
+    return new File([bestBlob], `${stem}.jpg`, {
+      type: "image/jpeg",
+      lastModified: file.lastModified,
+    });
+  } catch {
+    return file;
+  } finally {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
+}
+
 export function MessageComposer({
   conversationId,
   isStreaming = false,
@@ -200,17 +271,18 @@ export function MessageComposer({
         ]);
 
         try {
+          const uploadFile = isImg ? await optimizeImageForAI(rawFile) : rawFile;
           let stored: StoredFileDTO | null = null;
 
           // For files > 3.5 MB (Vercel serverless body limit is 4.5 MB), attempt signed direct upload first
-          if (rawFile.size > 3.5 * 1024 * 1024) {
+          if (uploadFile.size > 3.5 * 1024 * 1024) {
             const preRes = await fetch("/api/files/presign", {
               method: "POST",
               headers: { "Content-Type": "application/json" },
               body: JSON.stringify({
-                fileName: rawFile.name,
-                mimeType: rawFile.type || "application/octet-stream",
-                size: rawFile.size,
+                fileName: uploadFile.name,
+                mimeType: uploadFile.type || "application/octet-stream",
+                size: uploadFile.size,
               }),
             });
             const preData = await preRes.json().catch(() => ({}));
@@ -218,9 +290,9 @@ export function MessageComposer({
               const putRes = await fetch(preData.uploadUrl, {
                 method: "PUT",
                 headers: {
-                  "Content-Type": rawFile.type || "application/octet-stream",
+                  "Content-Type": uploadFile.type || "application/octet-stream",
                 },
-                body: rawFile,
+                body: uploadFile,
               });
               if (!putRes.ok) {
                 throw new Error("Direct upload to private storage failed");
@@ -230,8 +302,8 @@ export function MessageComposer({
                 headers: { "Content-Type": "application/json" },
                 body: JSON.stringify({
                   storagePath: preData.storagePath,
-                  originalName: rawFile.name,
-                  mimeType: rawFile.type || "application/octet-stream",
+                  originalName: uploadFile.name,
+                  mimeType: uploadFile.type || "application/octet-stream",
                 }),
               });
               const compData = await compRes.json().catch(() => ({}));
@@ -244,7 +316,7 @@ export function MessageComposer({
 
           if (!stored) {
             const formData = new FormData();
-            formData.append("file", rawFile);
+            formData.append("file", uploadFile);
             const res = await fetch("/api/files", {
               method: "POST",
               body: formData,
